@@ -9,6 +9,7 @@ description = "Offline-first character runtime for live-action role-playing"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "langgraph>=1,<2",
+    "langgraph-checkpoint-sqlite>=3.2.0",
     "langsmith>=0.4,<1",
     "pydantic>=2.10,<3",
     "pyyaml>=6,<7",

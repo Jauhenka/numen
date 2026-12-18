@@ -1,23 +1,88 @@
 # Numen project state
 
-**Task 1 · P0 text runtime** — the first runnable slice. Work stops here. The next task is scoped knowledge and durable memory.
+**Task 2 · Scoped knowledge and durable memory** is the current slice on `numen-task-2`. Task 3 has not started. See the [README](README.md) for the runnable demo.
 
-## Implemented
+## Implemented through Task 2
 
-- Editable Python package and `numen` console entry point, Python 3.12 minor pin, uv lockfile and test extra.
-- Versioned immutable Pydantic contracts and safe YAML loading. The oracle and radio operator have distinct personas, goals, scripts and voice metadata. Validation checks schema, affordances, affect bounds and paths including symlinks.
-- Async serialized turns through a compiled LangGraph StateGraph. Ingest, decide, conditionally generate, validate, end. Tick and unaddressed events take the idle path. One injected provider request per speaking turn. Local node timing and Mermaid export.
-- In-memory duplicate receipts and state revisions, a bounded FIFO for validated action envelopes and a text adapter. See the [quickstart and contracts](README.md).
+- The oracle and radio operator each have a pack-local lexical lore index. Every chunk has a file and ordinal. Only eligible Markdown and text sources are read. Unknown visibility labels, duplicate YAML keys, aliased source files and escaping paths fail validation. GM-only text stays outside dialogue.
+- `Audience` carries known listeners, organizer-verified roles, a current speaker and an unknown-listener flag. The default is public-only. Faction access requires unanimous membership. Private access requires a sole verified speaker matching the owner and retrieval subject.
+- `Runtime.open` with `db_path` uses a SQLite domain repository and a separate real LangGraph `AsyncSqliteSaver` at `<db>.checkpoints.sqlite`. Without a path, the original disposable CLI and constructor still work. The namespace is the session and character pair, plus the optional subject for retrieval. Thread IDs use `session/character` with slash excluded from either identifier.
+- Explicit `/remember` inputs become private player claims. Ordinary addressed lines for a verified solo player have a four-line volatile window. No raw transcript or proposed answer is stored as delivered. The repository accepts observations, fiction, beliefs, claims, world facts and relationship snapshots with source IDs, timestamps, confidence, visibility and provenance. Only organizer/game provenance can supply authoritative world facts and relationships. Late relationship updates cannot displace newer observations.
+- Organizer commands support session export, reset, deletion and deletion by subject. The API and examples are in [README.md](README.md). The text provider stays replaceable and scripted.
 
-## Decisions and limits
+## Design and boundaries
 
-One runtime owns one session and character. A lock covers duplicate lookup through publication. Scope is checked before duplicate lookup. Receipts contain IDs and status, grow with unique events and disappear on exit. Every accepted distinct event advances revision, including idle events. There is no durable state, chat history, retrieval or permission system yet.
+1. LangGraph still owns ingest, decision, generation and validation. Scoped retrieval happens inside generation before the one provider call. Role instructions, JSON data and the current user input are separate messages. The deterministic search counts shared case-folded words, with memory recency and stable ordering for ties. Only eligible records with confidence at least 0.8 and no elapsed expiry can be ranked. Up to eight memories and four lore chunks compete for 6,144 characters of context within 12,288 total message characters. These are character caps until a real tokenizer exists.
+2. The graph checkpoints workflow metadata. Request-local context carries audience, input, recent dialogue and draft output. Provider errors are redacted at the graph boundary because LangGraph persists exception messages. Turn receipts use a hash of the source event ID. The repository reserves the SQLite writer before dispatch and commits the receipt, revision and optional claim before exposing an action. Duplicate IDs return the original receipt without replay. A fresh run uses the latest committed domain revision and a new run ID. Graph and domain files have separate transactions. A checkpoint alone cannot authorize replay.
+3. Subject deletion removes records tagged with that ID throughout one game and clears all that game's execution threads, including pending writes. The next turn or action drain detects a changed maintenance receipt and drops pending actions and volatile history. The receipt contains the session hash, operation ID and organizer operation, without the player ID. Reset also removes game turn receipts. Pack text, already delivered content and exported copies remain outside deletion.
 
-Presentation data stays out of the provider request. The CLI forces terminal output even when the pack declares audio-only presentation. The mock cycles scripted responses, captures requests in tests and disables capture in the CLI. It does not understand questions. LangSmith is present with LangGraph and used to disable tracing explicitly. No cloud adapter or automatic fallback is configured.
+## Current limitations
 
-P0 buffers a single proposal, ignores typed directives and caps output independently of the requested token budget. No tokenizer, incremental output parser, delivery acknowledgement, retries, cancellation, device loops or reflection. No authentication, player tracking or private material should be used in this demo. No project license was supplied or selected.
+- Manual audience declarations and organizer-only commands trust the local operator. No identity verification, role enrollment, authentication or encryption. Use fictional data only. Newly created stores use owner-only permissions on this host. Exports contain restricted information. Expiry filters retrieval but leaves the source record available for organizer export. Subject deletion depends on accurate subject tags and cannot identify names in arbitrary free text.
+- One writer per database. Other event-loop handles serialize locally and competing processes can receive a busy error. A write reservation spans the model call. Search scans the scoped rows and uses exact words, without stemming or embeddings. No large-session measurements. Checkpoints and receipts accumulate until cleanup.
+- The mock cycles authored lines. Recall is verified in captured requests, independent of the response. No delivery acknowledgements, real inference, microphone, camera, renderer or background reflection. Hardware validation, benchmark targets, soak testing, system-wide offline traffic audit and a project license remain pending.
 
-## Verification record
+## Task 2 verification
+
+Local macOS ARM64, CPython 3.12.14, LangGraph 1.3.5, langgraph-checkpoint-sqlite 3.2.0 and aiosqlite 0.22.1. From the checkout, with `source .venv/bin/activate`, the original baseline passed 41 tests and Ruff. The named tests first failed to collect because the SQLite package and policy module were absent. After installing the dependency they stopped at the missing knowledge and policy modules. The next run had ten runtime failures and seven passes before durable handling was implemented. CLI lifecycle tests initially rejected the new options.
+
+```sh
+.tools/bin/uv add --cache-dir .uv-cache --no-sync langgraph-checkpoint-sqlite
+.tools/bin/uv sync --cache-dir .uv-cache --extra test
+.tools/bin/uv sync --offline --locked --extra test --cache-dir .uv-cache
+.tools/bin/uv pip check --offline --cache-dir .uv-cache
+```
+
+Offline locked sync and dependency checks passed. No paid API, device or real inference was used.
+
+| Command | Result |
+| --- | --- |
+| `pytest -q tests/integration/test_scoped_memory.py tests/unit/test_policy.py` | 27 passed, including all eight named scenarios |
+| `pytest -q tests/integration/test_cli.py` | 10 passed |
+| `pytest -q && ruff check . && ruff format --check src tests` | 71 passed, lint and formatting clean |
+| `numen validate-character characters/oracle` and `numen validate-character characters/radio_operator` | Both validated |
+
+Regression tests caught provider errors containing private text in checkpoint writes, stale queued proposals after deletion, duplicate lore permissions, conflicting source events and late relationship updates. These checks passed after fixes. Four earlier pack tests needed complete copies of the new lore directory in their temporary fixtures.
+
+### Manual restart and privacy check
+
+```sh
+D=$(mktemp -d "$TMPDIR/numen-t2.XXXXXX")
+DB="$D/demo.sqlite"
+printf '/remember I promise to return the moonstone.\n/quit\n' | numen run --character characters/oracle --db "$DB" --session game --player a --faction order
+printf 'What was my promise?\n/quit\n' | numen run --character characters/oracle --db "$DB" --session game --player a --faction order
+numen session export --db "$DB" --session game
+```
+
+Each new process started the mock script at its opening. Export showed revision 2 and one private claim. A separate Python probe reopened that DB, confirmed revision 2 and sent `клятва promise трон` twice. For player a alone the captured request contained the moonstone promise, public bells and faction key. Adding an unknown listener left only the public bells. Neither request contained the GM throne. The checkpoint DB showed four checkpoints on `game/oracle`. The same privacy assertions run in the automated suite.
+
+```sh
+numen session delete-subject --db "$DB" --session game --player a
+numen session export --db "$DB" --session game
+numen session reset --db "$DB" --session game
+numen session export --db "$DB" --session game
+```
+
+The first export had zero memories and revision 4. The second had zero memories and no revisions. These are functional checks only. No performance or hardware result is claimed.
+
+## Continue development
+
+1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and the [implementation plan](2026-12-18-numen-implementation-plan.en.md). Use `uv sync --locked --extra test`, activate the environment and repeat the full test and lint command.
+2. Start Task 3 only when requested. Write its named tests in `tests/unit/test_affect.py` and `tests/integration/test_proactivity.py` and confirm failures. Use a fake clock. Keep affect and reflection updates version-safe and preserve the Task 2 access boundary.
+3. Run targeted and full suites, smoke-test the increment, record evidence and limitations here, and commit verified changes.
+
+| Pending task | Goal |
+| --- | --- |
+| 3 | Affect, attention, initiative and reflection |
+| 4 | Local streaming inference and cancellable delivery |
+| 5 | Voice and interruption |
+| 6 | Consent-scoped vision and identity |
+| 7 | Replaceable digital presentation |
+| 8 | Organizer controls, permitted game actions and reliability |
+| 9 | Replay, evaluation, license inventory and field validation |
+
+## Historical Task 1 verification
+
 
 Local macOS ARM64, CPython 3.12.14, uv 0.14.0, LangGraph 1.3.5, Pydantic 2.14.4, pytest 9.2.0, pytest-asyncio 1.5.0 and Ruff 0.17.8. Commands ran from the repository root. The existing system Python was 3.9, so provisioning used a locally available 3.12 interpreter.
 
@@ -44,7 +109,7 @@ The network-restricted first download failed DNS resolution. Provisioning with p
 | `numen run --character characters/oracle --profile mock --input text` | Two interactive Russian inputs produced the oracle opening and oath question. /quit exited successfully. |
 | `numen run --character characters/radio_operator --profile mock --input text` | Two interactive inputs produced the lighthouse call and course request. /quit exited successfully. Piped input also ended cleanly at EOF. |
 
-### Clean installation from cache
+### Task 1 clean installation from cache
 
 The archived feature commit `a8624b5` installed into an empty directory using only cached packages. All 37 tests passed, Ruff found no lint issues and the radio operator printed its opening line. To repeat from the provisioned checkout with the same Python variable, start outside any activated environment.
 
@@ -63,20 +128,3 @@ printf 'Алло\n' | numen run --character characters/radio_operator --profile 
 The automated offline test blocks socket connect and DNS during a mock turn with tracing requested in the environment. This covers the tested path only. No system-wide traffic audit or disconnected hardware run was performed.
 
 **Benchmarks pending.** No performance measurements or target compatibility claims. The M1 Max 64 GB profile, local inference, audio latency, barge-in, recognition, frame rates, memory pressure, noisy-room behavior, offline field test and eight-hour soak remain unvalidated.
-
-## Continue development
-
-1. Read the [spec](docs/specs/numen-runtime-spec.en.md) and [implementation plan](2026-12-18-numen-implementation-plan.en.md). Activate the environment and repeat the full test and lint command above.
-2. Start Task 2 with its named tests in `tests/integration/test_scoped_memory.py` and `tests/unit/test_policy.py`. Confirm failures before adding code. Keep SQLite domain data separate from graph checkpoints. Filter by audience and scope before context assembly. Test restart, deletion, claims and injection.
-3. Keep mock tests hardware-free. Run targeted and full suites, smoke-test the increment, record commands and limitations here, and commit only verified work.
-
-| Pending task | Goal |
-| --- | --- |
-| 2 | Scoped knowledge, policy and durable memory |
-| 3 | Affect, attention, initiative and reflection |
-| 4 | Local streaming inference and cancellable delivery |
-| 5 | Voice and interruption |
-| 6 | Consent-scoped vision and identity |
-| 7 | Replaceable digital presentation |
-| 8 | Organizer controls, permitted game actions and reliability |
-| 9 | Replay, evaluation, license inventory and field validation |

@@ -1,0 +1,259 @@
+"""SQLite domain store. Graph execution data lives in a separate SQLite file."""
+
+import hashlib
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, Self
+from uuid import uuid4
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from pydantic import AwareDatetime, Field, TypeAdapter, model_validator
+
+from .contracts import Identifier, Record, SchemaVersion, TurnResult
+from .knowledge import words
+from .policy import Audience, Policy, Visibility
+from .state import Relationship
+
+_identifier = TypeAdapter(Identifier)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class MemoryScope(Record):
+    session_id: Identifier
+    character_id: Identifier
+    subject_id: Identifier | None = None
+
+    @property
+    def thread_id(self) -> str:
+        # Neither ID may contain a slash.
+        return f"{self.session_id}/{self.character_id}"
+
+
+class MemoryRecord(Record):
+    schema_version: SchemaVersion = 1
+    id: Identifier = Field(default_factory=lambda: str(uuid4()))
+    session_id: Identifier
+    character_id: Identifier
+    subject_ids: tuple[Identifier, ...] = ()
+    source_event_id: Identifier
+    kind: Literal[
+        "observation", "player_claim", "world_fact", "belief", "fiction", "relationship"
+    ]
+    text: str = Field(min_length=1, max_length=4096)
+    observed_at: AwareDatetime
+    confidence: float = Field(default=1, strict=True, ge=0, le=1)
+    visibility: Visibility
+    provenance: Literal["gm", "game", "player", "character"]
+    expires_at: AwareDatetime | None = None
+    relationship: Relationship | None = None
+
+    @model_validator(mode="after")
+    def check_origin(self) -> Self:
+        if self.visibility.startswith("private:") and self.subject_ids != (
+            self.visibility.removeprefix("private:"),
+        ):
+            raise ValueError("private record requires its sole owner")
+        if self.kind in ("world_fact", "relationship") and self.provenance not in (
+            "gm",
+            "game",
+        ):
+            raise ValueError("authoritative changes require an organizer or game event")
+        if (self.kind == "relationship") != (self.relationship is not None):
+            raise ValueError("relationship snapshot required only for relationship events")
+        if self.relationship and not self.visibility.startswith("private:"):
+            raise ValueError("relationships are personal")
+        return self
+
+
+class MemoryRepository:
+    """One local writer. Use as a context manager to close the connection."""
+
+    def __init__(self, path: Path, *, clock: Callable[[], datetime] = _now):
+        self.path = path.resolve()
+        self.checkpoint_path = self.path.with_name(self.path.name + ".checkpoints.sqlite")
+        self.clock = clock
+        for file in (self.path, self.checkpoint_path):
+            if not file.exists():
+                file.touch(mode=0o600, exist_ok=False)
+        self._db = sqlite3.connect(self.path, isolation_level=None, timeout=0)
+        self._db.executescript("""
+            PRAGMA secure_delete = ON;
+            CREATE TABLE IF NOT EXISTS memories(
+                session TEXT, character TEXT, source TEXT, data TEXT NOT NULL,
+                PRIMARY KEY(session, character, source)
+            );
+            CREATE TABLE IF NOT EXISTS turns(
+                session TEXT, character TEXT, event_hash TEXT, revision INTEGER, result TEXT,
+                PRIMARY KEY(session, character, event_hash),
+                UNIQUE(session, character, revision)
+            );
+            CREATE TABLE IF NOT EXISTS maintenance(
+                session_hash TEXT PRIMARY KEY, operation_id TEXT, provenance TEXT
+            );
+        """)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc):
+        self._db.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        # Reserve the writer before invoking the graph. A second process fails
+        # fast rather than dispatching the same event from an outdated revision.
+        self._db.execute("BEGIN IMMEDIATE")
+        with self._db:
+            yield
+
+    def record(self, memory: MemoryRecord) -> None:
+        key = (memory.session_id, memory.character_id, memory.source_event_id)
+        inserted = self._db.execute(
+            """INSERT INTO memories VALUES(?,?,?,?)
+               ON CONFLICT(session, character, source) DO NOTHING""",
+            (*key, memory.model_dump_json()),
+        )
+        if not inserted.rowcount:
+            row = self._db.execute(
+                "SELECT data FROM memories WHERE session=? AND character=? AND source=?", key
+            ).fetchone()
+            existing = MemoryRecord.model_validate_json(row[0])
+            if existing != memory.model_copy(update={"id": existing.id}):
+                raise ValueError("conflicting memory for source event")
+
+    def retrieve(
+        self, scope: MemoryScope, query: str, audience: Audience, limit: int
+    ) -> list[MemoryRecord]:
+        terms = words(query)
+        now = self.clock()
+        ranked = []
+        relationship = None
+        rows = self._db.execute(
+            """SELECT data FROM memories WHERE session=? AND character=? ORDER BY rowid DESC""",
+            (scope.session_id, scope.character_id),
+        )
+        for (data,) in rows:
+            item = MemoryRecord.model_validate_json(data)
+            if not Policy.allowed_visibility(audience, item.visibility):
+                continue
+            if item.subject_ids and (
+                scope.subject_id != audience.speaker_id
+                or scope.subject_id not in item.subject_ids
+            ):
+                continue
+            if item.relationship:
+                if relationship is None or item.observed_at > relationship.observed_at:
+                    relationship = item
+                continue
+            if item.confidence < 0.8 or (item.expires_at and item.expires_at <= now):
+                continue
+            ranked.append((len(words(item.text) & terms), item.observed_at, item))
+        if (
+            relationship
+            and relationship.confidence >= 0.8
+            and (not relationship.expires_at or relationship.expires_at > now)
+        ):
+            ranked.append(
+                (len(words(relationship.text) & terms), relationship.observed_at, relationship)
+            )
+        ranked.sort(key=lambda entry: entry[:2], reverse=True)
+        return [item for _, _, item in ranked[: max(0, limit)]]
+
+    def latest(self, scope: MemoryScope) -> TurnResult | None:
+        row = self._db.execute(
+            "SELECT result FROM turns WHERE session=? AND character=? ORDER BY revision DESC LIMIT 1",
+            (scope.session_id, scope.character_id),
+        ).fetchone()
+        return TurnResult.model_validate_json(row[0]) if row else None
+
+    def receipt(self, scope: MemoryScope, event_id: str) -> TurnResult | None:
+        row = self._db.execute(
+            "SELECT result FROM turns WHERE session=? AND character=? AND event_hash=?",
+            (
+                scope.session_id,
+                scope.character_id,
+                hashlib.sha256(event_id.encode()).hexdigest(),
+            ),
+        ).fetchone()
+        return TurnResult.model_validate_json(row[0]) if row else None
+
+    def commit_turn(self, scope: MemoryScope, event_id: str, result: TurnResult) -> None:
+        self._db.execute(
+            "INSERT INTO turns VALUES (?,?,?,?,?)",
+            (
+                scope.session_id,
+                scope.character_id,
+                hashlib.sha256(event_id.encode()).hexdigest(),
+                result.state_revision,
+                result.model_dump_json(),
+            ),
+        )
+
+    def export(self, session_id: str) -> dict:
+        """Organizer-only export, including restricted material."""
+        session_id = _identifier.validate_python(session_id)
+        revisions = self._db.execute(
+            "SELECT character,max(revision) FROM turns WHERE session=? GROUP BY character",
+            (session_id,),
+        ).fetchall()
+        records = self._db.execute(
+            "SELECT data FROM memories WHERE session=? ORDER BY rowid", (session_id,)
+        )
+        return {
+            "schema_version": 1,
+            "session_id": session_id,
+            "revisions": dict(revisions),
+            "memories": [
+                MemoryRecord.model_validate_json(r[0]).model_dump(mode="json") for r in records
+            ],
+        }
+
+    def privacy_version(self, session_id: str) -> str | None:
+        row = self._db.execute(
+            "SELECT operation_id FROM maintenance WHERE session_hash=?",
+            (hashlib.sha256(session_id.encode()).hexdigest(),),
+        ).fetchone()
+        return row[0] if row else None
+
+    def _clear_threads(self, session_id: str, operation: str) -> None:
+        # A person may have visited multiple characters. Clear the whole game's
+        # execution history, including interrupted runs without domain receipts.
+        with SqliteSaver.from_conn_string(str(self.checkpoint_path)) as saver:
+            saver.setup()
+            rows = saver.conn.execute(
+                "SELECT thread_id FROM checkpoints UNION SELECT thread_id FROM writes"
+            ).fetchall()
+            for (thread_id,) in rows:
+                if thread_id.startswith(session_id + "/"):
+                    saver.delete_thread(thread_id)
+        # One non-player receipt per game invalidates active adapters' local buffers.
+        self._db.execute(
+            "INSERT OR REPLACE INTO maintenance VALUES (?,?,?)",
+            (hashlib.sha256(session_id.encode()).hexdigest(), str(uuid4()), operation),
+        )
+
+    def delete_subject(self, session_id: str, subject_id: str) -> None:
+        session_id = _identifier.validate_python(session_id)
+        subject_id = _identifier.validate_python(subject_id)
+        with self.transaction():
+            self._clear_threads(session_id, "organizer.delete_subject")
+            self._db.execute(
+                """
+                DELETE FROM memories WHERE session=? AND EXISTS (
+                    SELECT 1 FROM json_each(memories.data, '$.subject_ids') WHERE value=?
+                )""",
+                (session_id, subject_id),
+            )
+
+    def reset(self, session_id: str) -> None:
+        session_id = _identifier.validate_python(session_id)
+        with self.transaction():
+            self._clear_threads(session_id, "organizer.reset")
+            self._db.execute("DELETE FROM memories WHERE session=?", (session_id,))
+            self._db.execute("DELETE FROM turns WHERE session=?", (session_id,))

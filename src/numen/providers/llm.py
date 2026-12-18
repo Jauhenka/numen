@@ -18,7 +18,7 @@ class LLMRequest(Record):
     run_id: Identifier
     turn_id: Identifier
     character_id: Identifier
-    messages: tuple[Message, ...] = Field(min_length=1, max_length=2)
+    messages: tuple[Message, ...] = Field(min_length=1, max_length=3)
     allowed_actions: tuple[Intention, ...] = Field(min_length=1, max_length=2)
     max_output_tokens: int = Field(ge=1, le=1024)
 

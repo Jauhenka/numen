@@ -1,4 +1,5 @@
 import asyncio
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -169,6 +170,7 @@ def test_invalid_pack_file(tmp_path, path):
 
 
 async def test_wait_only_pack_does_not_generate(tmp_path):
+    shutil.copytree(PACKS / "oracle/lore", tmp_path / "lore")
     data = yaml.safe_load((PACKS / "oracle/pack.yaml").read_text())
     data["behavior"]["affordances"] = ["wait"]
     (tmp_path / "pack.yaml").write_text(yaml.safe_dump(data))
@@ -246,6 +248,7 @@ def test_pack_rejects_unsafe_or_malformed_fields(tmp_path, key, value):
 
 @pytest.mark.parametrize("coordinate", ["valence", "arousal", "dominance"])
 def test_affect_requires_numbers_and_accepts_integer_endpoints(tmp_path, coordinate):
+    shutil.copytree(PACKS / "oracle/lore", tmp_path / "lore")
     data = yaml.safe_load((PACKS / "oracle/pack.yaml").read_text())
     manifest = tmp_path / "pack.yaml"
     affect = data["behavior"]["starting_affect"]

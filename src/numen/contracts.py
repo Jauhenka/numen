@@ -35,6 +35,7 @@ class TextInput(Record):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)
     ]
     addressed: StrictBool = True
+    remember: StrictBool = False
 
 
 class Tick(Record):

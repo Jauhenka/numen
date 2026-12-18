@@ -1,12 +1,13 @@
-"""Immutable character data. Loading a pack never loads code or reads lore."""
+"""Immutable pack definitions with a snapshot of dialogue-eligible lore."""
 
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import Field, StringConstraints
+from pydantic import Field, PrivateAttr, StringConstraints
 
 from .contracts import Identifier, Intention, Record, SchemaVersion, SpeechText
+from .policy import LORE_LABEL
 
 Line = Annotated[
     str,
@@ -14,6 +15,14 @@ Line = Annotated[
         strip_whitespace=True, min_length=1, max_length=512, pattern=r"^[^\p{Cc}]*$"
     ),
 ]
+
+
+class _PackLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise ValueError("duplicate key in pack.yaml")
+        return mapping
 
 
 class Goal(Record):
@@ -43,7 +52,8 @@ class Behavior(Record):
 
 class Source(Record):
     path: Line
-    access: str = Field(pattern=r"^(public|gm_only|faction:[a-zA-Z0-9_-]+)$")
+    access: str = Field(pattern=LORE_LABEL)
+    _text: str = PrivateAttr(default="")
 
 
 class Knowledge(Record):
@@ -91,12 +101,22 @@ def load_character(path: Path) -> CharacterDefinition:
     root = path.resolve()
     manifest = _pack_file(root, "pack.yaml")
     try:
-        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data = yaml.load(manifest.read_text(encoding="utf-8"), Loader=_PackLoader)
     except yaml.YAMLError as exc:
         raise ValueError(f"invalid pack.yaml: {exc}") from exc
     character = CharacterDefinition.model_validate(data)
     if character.presentation.asset:
         _pack_file(root, character.presentation.asset)
+    seen = set()
     for source in character.knowledge.sources:
-        _pack_file(root, source.path)
+        file = _pack_file(root, source.path)
+        stat = file.stat()
+        key = stat.st_dev, stat.st_ino
+        if key in seen:
+            raise ValueError(f"duplicate lore file: {source.path!r}")
+        seen.add(key)
+        if file.suffix.lower() not in {".txt", ".md"}:
+            raise ValueError("lore must be a text or Markdown file")
+        if source.access != "gm_only":
+            source._text = file.read_text(encoding="utf-8")
     return character

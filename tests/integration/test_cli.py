@@ -81,3 +81,51 @@ def test_pack_diagnostics_escape_terminal_controls(tmp_path):
     assert result.returncode == 2
     assert "bad" in result.stderr
     assert "\x1b" not in result.stderr
+
+
+def test_cli_session_lifecycle(tmp_path):
+    import json
+
+    db = tmp_path / "game.sqlite"
+    opts = ["--db", str(db), "--session", "winter"]
+    for note in ("promise one", "promise two"):
+        run = cli(
+            "run",
+            "--character",
+            "characters/oracle",
+            *opts,
+            "--player",
+            "a",
+            "--faction",
+            "order",
+            stdin=f"/remember {note}\n/quit\n",
+        )
+        assert run.returncode == 0, run.stderr
+
+    def export():
+        result = cli("session", "export", *opts)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    snapshot = export()
+    assert [m["text"] for m in snapshot["memories"]] == ["promise one", "promise two"]
+    assert snapshot["revisions"] == {"oracle": 2}
+    assert cli("session", "delete-subject", *opts, "--player", "a").returncode == 0
+    assert export()["memories"] == []
+    assert cli("session", "reset", *opts).returncode == 0
+    assert export()["revisions"] == {}
+
+
+def test_remember_needs_storage_and_a_known_player(tmp_path):
+    args = ("run", "--character", "characters/oracle")
+    for extra in ([], ["--db", str(tmp_path / "demo.sqlite")]):
+        run = cli(*args, *extra, stdin="/remember unknown\n/quit\n")
+        assert "--db" in run.stderr and "--player" in run.stderr
+        assert not run.stdout
+    bad = cli(*args, "--faction", "order")
+    assert bad.returncode != 0 and "--player" in bad.stderr
+
+
+def test_session_delete_requires_an_explicit_scope(tmp_path):
+    run = cli("session", "delete", "--db", str(tmp_path / "demo.sqlite"))
+    assert run.returncode != 0 and "--session" in run.stderr

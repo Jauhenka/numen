@@ -15,7 +15,10 @@ behavior:
   affordances: [speak, wait]
   starting_affect: {valence: -0.2, arousal: 0.3, dominance: 0.7}
 knowledge:
-  sources: []
+  sources:
+    - {path: lore/common.md, access: public}
+    - {path: lore/order.md, access: 'faction:order'}
+    - {path: lore/forbidden.md, access: gm_only}
 presentation:
   adapter: terminal
   voice_id: oracle_01

@@ -1,8 +1,10 @@
+from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 from pydantic import Field
 
 from .contracts import Event, Identifier, Record, SchemaVersion
+from .policy import Audience
 
 
 class CharacterState(Record):
@@ -15,13 +17,30 @@ class CharacterState(Record):
     status: Literal["idle", "proposed", "rejected"] = "idle"
 
 
-class TurnState(TypedDict, total=False):
-    """Ephemeral graph channels. Only character survives between invocations."""
+@dataclass
+class TurnContext:
+    """Request-local data only. LangGraph does not checkpoint runtime context."""
 
-    character: CharacterState
     event: Event
+    audience: Audience
+    recent: tuple[str, ...] = ()
+    candidate: str = ""
+    approved_text: str = ""
+
+
+class TurnState(TypedDict, total=False):
+    """Only workflow metadata may enter the checkpointer."""
+
+    character: dict
     turn_id: str
     addressed: bool
     generate_reply: bool
-    candidate: str
-    approved_text: str
+
+
+class Relationship(Record):
+    """Organizer/game supplied snapshot. A speaker's words cannot update these values."""
+
+    trust: float = Field(default=0, strict=True, ge=-1, le=1)
+    affinity: float = Field(default=0, strict=True, ge=-1, le=1)
+    respect: float = Field(default=0, strict=True, ge=0, le=1)
+    fear: float = Field(default=0, strict=True, ge=0, le=1)
