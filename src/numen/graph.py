@@ -1,6 +1,5 @@
 """Cognitive workflow with request-local private context and minimal checkpoints."""
 
-import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -10,16 +9,13 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime as GraphRuntime
-from pydantic import TypeAdapter, ValidationError
 
 from .config import CharacterDefinition
-from .contracts import SpeechText, TextInput
+from .contracts import TextInput
 from .knowledge import KnowledgeIndex
 from .memory import MemoryRepository, MemoryScope
 from .providers.llm import LLMProvider, LLMRequest, Message
 from .state import TurnContext, TurnState, advance, should_initiate
-
-_speech = TypeAdapter(SpeechText)
 
 
 @dataclass(frozen=True)
@@ -74,9 +70,11 @@ def _messages(
         character_id=event.character_id,
         subject_id=audience.speaker_id,
     )
+    context.buffered = bool(context.recent or event.payload.remember)
     items = []
     if memory is not None:
         for item in memory.retrieve(scope, query, audience, 8):
+            context.buffered |= item.visibility != "public"
             items.append(
                 item.model_dump(
                     mode="json",
@@ -92,6 +90,7 @@ def _messages(
                 )
             )
     for chunk in index.search(event.character_id, query, audience, 4):
+        context.buffered |= chunk.visibility != "public"
         items.append({"kind": "fiction", "text": chunk.text, "source": chunk.source_id})
     for text in context.recent:
         items.append({"kind": "recent_player_dialogue", "text": text})
@@ -148,31 +147,17 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
             allowed_actions=behavior.affordances,
             max_output_tokens=behavior.max_response_tokens,
         )
-        if not context.proactive:
-            context.candidate = await collect(request)
-        elif not context.preempted:
-            context.greeting_task = asyncio.create_task(collect(request))
+        if not context.preempted:
             try:
-                context.candidate = await context.greeting_task
-            except asyncio.CancelledError:
-                if not context.preempted or asyncio.current_task().cancelling():
-                    raise
+                context.valid = await context.reply.generate(
+                    deps.llm, request, context.buffered
+                )
+            except BufferError:
+                raise BufferError("stream capacity exceeded") from None
+            except Exception:  # noqa: BLE001 - redact untrusted provider errors
+                # Checkpoint errors may include third-party exception repr. Redact at source.
+                raise RuntimeError("model provider failed") from None
         return {}
-
-    async def collect(request: LLMRequest) -> str:
-        text = ""
-        fragments = 0
-        try:
-            async for chunk in deps.llm.stream(request):
-                fragments += 1
-                text += chunk.text or ""
-                if len(text) > 1024 or fragments > 2048:
-                    return ""
-        except Exception:  # noqa: BLE001 - redact any third-party provider exception
-            # LangGraph persists exception repr in pending writes. Provider
-            # errors can include an entire prompt or reply.
-            raise RuntimeError("model provider failed") from None
-        return text
 
     async def validate(state: TurnState, context: TurnContext) -> TurnState:
         current = context.character
@@ -182,11 +167,7 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
             )
         status = "idle"
         if state["generate_reply"] and not context.preempted:
-            try:
-                context.approved_text = _speech.validate_python(context.candidate)
-                status = "proposed"
-            except ValidationError:
-                status = "rejected"
+            status = "proposed" if context.valid else "rejected"
         updated = current.model_copy(
             update={
                 "turn_id": state["turn_id"],

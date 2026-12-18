@@ -1,6 +1,5 @@
 """Deterministic character dynamics. No device or wall-clock access."""
 
-import asyncio
 import math
 from dataclasses import dataclass
 from typing import Literal, TypedDict
@@ -21,6 +20,7 @@ from .contracts import (
     TextInput,
     TrackRef,
 )
+from .output import ReplyStream
 from .policy import Audience
 
 
@@ -289,12 +289,12 @@ class TurnContext:
     audience: Audience
     character: CharacterState
     now: float
+    reply: ReplyStream
     recent: tuple[str, ...] = ()
     proactive: bool = False
-    candidate: str = ""
-    approved_text: str = ""
+    buffered: bool = False
+    valid: bool = False
     preempted: bool = False
-    greeting_task: asyncio.Task[str] | None = None
 
 
 class TurnState(TypedDict, total=False):

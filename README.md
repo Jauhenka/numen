@@ -30,6 +30,62 @@ printf 'Кто здесь?\nСлушаю.\n' | numen run --character characters/
 Оракул> Ты просишь ответа. А чем скрепишь своё слово?
 ```
 
+## Stream a local model
+
+The default `mock` profile needs no server. The `local` profile connects to an OpenAI-compatible server on the same machine. Use one model at a time. If you already have a GGUF checkpoint and [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md), use them in place. The following example matches the tested Local LLM folder layout. Skip the first block if that server is already running.
+
+```sh
+LLM="$HOME/Documents/Local LLM"
+"$LLM/runtime/llama-server" --offline -m "$LLM/Qwen4-35B-A3B-Heretic-Q6_K.gguf" \
+  -ngl all -c 16384 -np 1 --host 127.0.0.1 --port 18035 --alias qwen4 --reasoning off
+```
+
+In a second terminal from the Numen checkout, run the CLI or the optional smoke test.
+
+```sh
+source .venv/bin/activate
+numen run --character characters/oracle --profile local --model qwen4 \
+  --base-url http://127.0.0.1:18035/v1 --timings
+NUMEN_TEST_LOCAL_LLM=1 NUMEN_MODEL=qwen4 NUMEN_BASE_URL=http://127.0.0.1:18035/v1 \
+  pytest -q -s tests/hardware/test_local_llm.py
+```
+
+Use a trusted host. Both tested servers lack authentication, and the tested llama.cpp server warned of permissive CORS. Keep them bound to loopback, avoid untrusted browser pages and stop the server after play.
+
+### Small Apple Silicon setup
+
+For [MLX LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md), install the server in its own environment and download a checkpoint once. Skip provisioning if those files are already present.
+
+```sh
+uv venv --python 3.12 .tools/mlx
+uv pip install --python .tools/mlx/bin/python mlx-lm==0.32.2 mlx==0.33.0
+export HF_HUB_DISABLE_TELEMETRY=1
+.tools/mlx/bin/hf download mlx-community/Qwen3-0.6B-4bit \
+  --revision 73e3e38d981303bc594367cd910ea6eb48349da8 --local-dir .tools/small
+```
+
+Start a local server in one terminal. The server uses the checkpoint's chat template. Its `--chat-template` option accepts a trusted template string. Keep the server on a trusted host and bound to loopback. Its HTTP interface has no authentication. Leave remote code loading and prompt debug logging disabled.
+
+```sh
+HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1 \
+  .tools/mlx/bin/mlx_lm.server --host 127.0.0.1 --port 8080 \
+  --model "$PWD/.tools/small" --log-level WARNING
+```
+
+Use a second terminal in the project directory.
+
+```sh
+source .venv/bin/activate
+numen run --character characters/oracle --profile local --timings
+NUMEN_TEST_LOCAL_LLM=1 pytest -q -s tests/hardware/test_local_llm.py
+```
+
+`--model default_model` selects the server's loaded model. Use `--base-url http://127.0.0.1:8080/v1` to change the port. Only literal loopback endpoints and `localhost` mapped to IPv4 loopback are accepted. The client ignores environment proxies, refuses redirects and never downloads weights. The smoke test accepts `NUMEN_BASE_URL` and `NUMEN_MODEL`. Set [offline mode on the server](https://huggingface.co/docs/huggingface_hub/en/package_reference/environment_variables#hfhuboffline) too. A loopback URL alone cannot establish what a third-party service does with requests.
+
+Thinking defaults off. `--thinking` requests it through the chat template on models that support it. Only answer content goes to the speech parser. `--max-tokens` can lower the pack's output budget. `--prompt-bytes` bounds UTF-8 message content before template expansion, default 8,192 bytes. This conservative check does not measure exact tokenizer usage. The local request deadline is 60 seconds. A failed provider stops the CLI with a redacted error. There is no cloud fallback. `--timings` writes first content and segment publication times in milliseconds to stderr.
+
+The 0.6B profile is useful for setup. Check responses in character before using any model in play. The [0.6B model card](https://huggingface.co/mlx-community/Qwen3-0.6B-4bit) and local metadata for the tested [35B GGUF](https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF) list Apache-2.0. [llama.cpp](https://github.com/ggml-org/llama.cpp) uses MIT. [MLX LM](https://github.com/ml-explore/mlx-lm) and [MLX](https://github.com/ml-explore/mlx) use MIT. Weights and server dependencies stay outside the runtime package.
+
 ## Replay a live encounter
 
 ```sh
@@ -73,7 +129,7 @@ printf 'What was my promise?\n/quit\n' | numen run --character characters/oracle
 numen session export --db "$DB" --session game
 ```
 
-Expect revision 2 and one `player_claim` with visibility `private:a`. The mock restarts its script each time. The [restart test](tests/integration/test_scoped_memory.py) inspects the actual request to verify recall. The text you hear or see from a future provider will depend on that provider.
+Expect revision 2 and one `player_claim` with visibility `private:a`. The mock restarts its script each time. The [restart test](tests/integration/test_scoped_memory.py) inspects the actual request to verify recall. An actual model may still answer incorrectly.
 
 **Use only fictional data.** The terminal operator supplies the sole verified speaker and listener with `--player` and their verified memberships with repeated `--faction` arguments. Leave those flags off for unknown audiences. Never give a player access to organizer flags or exports. The local CLI assumes a trusted operator and provides no authentication.
 
@@ -123,24 +179,36 @@ flowchart LR
         D -->|Idle| F[Validate]
         E --> F
     end
-    F --> G[Commit state before queuing output]
-    G --> H[Terminal or semantic adapter]
-    G -.-> I[Version-checked reflection]
+    E -->|Validated public segment| G[Record proposal]
+    F --> J[Commit turn and buffered proposals]
+    G --> K[Cancellable output]
+    J --> K
+    K --> H[Terminal or semantic adapter]
+    H --> L[Delivery receipts]
+    J -.-> I[Version-checked reflection]
 ```
 
 - Create one `Runtime(character, provider, session_id=...)` per session and character. Call `await runtime.handle(event)` with a version 1 [Event](src/numen/contracts.py). Give each new event a unique ID. A `text.input` payload takes `text` and an optional `addressed` flag that defaults to true. A `tick` takes an empty object.
 - Each new accepted event advances the state revision once. The result includes turn ID, revision, status and action IDs. Repeating an ID returns the original receipt without enqueuing anything. Status is `idle`, `rejected` or `proposed`. A proposal makes no claim about delivery.
-- Drain pending output with `async for action in runtime.actions()` after handling input. The iterator finishes when empty. The runtime emits at most one `speech.segment` per turn, with sequence 1, text and a voice ID. Optional expression and gaze actions follow in sequence. The terminal displays text for both packs. Drain before the 64-action queue fills or the next new event raises `BufferError` and can be retried.
-- A replacement [LLMProvider](src/numen/providers/llm.py) yields text or inert directive fragments. Requests carry run and turn IDs, persona instructions, a separate user message, allowed intentions and the pack's token budget. The graph buffers at most 1,024 characters of output and rejects invalid replies. The mock has no tokenizer. Voice selection and display stay outside the graph.
 - Inspect the latest node durations with `runtime.last_node_ms` or export Mermaid source with `runtime.graph.get_graph().draw_mermaid()`. Tracing is disabled for runtime turns.
+
+## Stream and interrupt a turn
+
+`runtime.actions()` drains once and finishes when empty. To consume public speech during generation, run `runtime.handle` as an asyncio task. Wait for `runtime.output.ready` or task completion, drain, then repeat until the task is done. The [terminal](src/numen/cli.py) demonstrates this pattern. It prints a single line per turn and confirms each flushed segment. A terminal receipt only confirms a write to stdout.
+
+- A `speech.segment` carries text, pack voice ID and bounded emotion. Sequence numbers increase within a turn across speech and presentation cues. Speech ends at sentence punctuation or a 240-character phrase cap. The parser limits a reply to 1,024 characters. A typed directive or `<emotion="joy">` can select joy, sadness, surprise or curiosity. Invalid emotion values become neutral. Unsupported markup, controls and incomplete tags can reject a response. No command execution is available. Public segments already delivered cannot be withdrawn.
+- Await `runtime.interrupt("barge-in")` from the adapter, or send a `speech.started` event. Both revoke pending output immediately and request upstream cancellation. Process `speech.cancel` ahead of queued work, stop the matching turn and discard any asynchronous synthesis result for it. Respect the run and turn IDs across reconnects. Device playback is outside this slice.
+- Send `await runtime.output.ack(DeliveryAck(turn_id=action.turn_id, action_id=action.action_id, status="segment.completed"))` only for confirmed completion. Import `DeliveryAck` from `numen.contracts`. Report `segment.started` and `segment.cancelled` with an optional exclusive `delivered_end` in Unicode code points from the start of that segment. Unknown progress stays unknown. Terminal receipts are idempotent. Inspect `runtime.output.receipts` for recent terminal reports or `runtime.memory.deliveries(runtime.scope, turn_id)` with a database.
+- Drain and acknowledge regularly. The default limits are 64 queued actions and 64 speech segments awaiting acknowledgment. A full queue raises `BufferError`. A turn with any durable segment record will not be replayed. Recover from an interrupted response with a new event. The replay command discards simulated speech with a confirmed range of zero.
+- A replacement [LLMProvider](src/numen/providers/llm.py) yields text or directive fragments. Requests carry run and turn IDs, persona instructions, user data, allowed intentions and an output token limit. Restricted lore, private memory, remembered input and recent dialogue require whole-turn validation and commit before publication. Unknown audiences receive public context only.
 
 ## Verify
 
 ```sh
-pytest -q tests/unit/test_affect.py tests/integration/test_proactivity.py
+pytest -q tests/unit/test_stream_parser.py tests/integration/test_delivery.py
 pytest -q && ruff check .
 ```
 
 See [project state](PROJECT_STATE.md) for evidence and limits, the [specification](docs/specs/numen-runtime-spec.en.md) for the design and the [plan](2026-12-18-numen-implementation-plan.en.md) for later increments.
 
-The two packs contain project-authored text and the oracle opening supplied in the specification. No external art, models or voice assets are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, and Apache-2.0 for pytest-asyncio. The project license and full distribution inventory are pending.
+The two packs contain project-authored text and the oracle opening supplied in the specification. No external art, models or voice assets are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, BSD-3-Clause for HTTPX, and Apache-2.0 for pytest-asyncio. The project license and full distribution inventory are pending.

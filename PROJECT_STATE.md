@@ -1,6 +1,65 @@
 # Numen project state
 
-**Task 3 · Affect, attention, proactive behavior and reflection** is the current slice on `numen-task-3`. Task 4 has not started. See the [README](README.md) for CLI and event examples.
+**Task 4 · Local streaming inference and cancellable output** is the current slice on `numen-task-4`. Task 5 has not started. See the [README](README.md#stream-a-local-model) for setup, smoke tests, the local CLI and the output adapter contract.
+
+## Implemented through Task 4
+
+- [LocalLLM](src/numen/providers/llm.py) implements the same replaceable provider as FakeLLM. The optional `local` profile uses HTTPX 0.29.0 for OpenAI-compatible chat completion events on loopback. No remote URL, redirect, proxy, implicit provisioning or fallback. The model alias, port, thinking flag, output limit and input byte budget are configurable. Chat templates and exact context size belong to the server. Usage counts come from the server if available. Malformed, oversized, failed or truncated responses stop generation. Provider error content stays out of checkpoints.
+- The real [LangGraph workflow](src/numen/graph.py) retains ingest, decision, one optional generation and validation. It selects streaming or buffered mode after scoped retrieval. [SpeechParser](src/numen/output.py) accepts fragmented text, typed directives and a narrow inline emotion syntax, neutralizes invalid emotion names, discards supported reasoning and tool blocks and rejects unknown markup. The parser caps replies at 1,024 characters and phrases at 240. Runtime context holds the parser and transient output. Checkpoints contain workflow metadata only. Embodiment and all device work remain outside the graph.
+- [Runtime](src/numen/runtime.py) publishes validated public segments during generation. Restricted lore, private memories, recent personal dialogue and remember requests wait for whole-turn validation and commit. The terminal flushes each segment before acknowledgment. The [replay adapter](src/numen/replay.py) reports zero delivered characters for simulated speech. Content-free TTFT and segment publication times are available on `runtime.timings` and via `--timings`.
+- `await runtime.interrupt(reason)` and semantic interruption revoke the current generation without acquiring the cognitive writer lock. Shared handles observe the same cancellation epoch. The coordinator removes undrained actions, prioritizes `speech.cancel` for handed-off speech, accepts `segment.started/completed/cancelled` receipts and tracks the confirmed prefix in Unicode code points. A cancelled partial remains partial. A missing range is unknown. The latest terminal receipts are bounded in process.
+- SQLite adds a `segments` table to the existing domain file. Public segment identifiers, length, order and hashed event ID are durable **before** publication. During generation the writer commits only these proposals and receipt updates, immediately renews its reservation and checks for a competing writer. Receipts from another handle on this loop use the active writer. Buffered proposals commit atomically with the final turn, disposition and any scoped claim. No generated text is saved. An interrupted event with proposals but no final receipt returns idle with the prior proposal IDs and current revision, without another model call. Final receipts take precedence. Reset clears segment records. Keep event IDs unique per character and game.
+
+## Decisions and limitations
+
+- One game process and event loop with a trusted local organizer. Access checks precede retrieval. Newly unknown listeners revoke queued work. Already delivered public speech cannot be withdrawn if a later fragment fails. Speech audio, identity hardware and renderer integration are pending. A terminal acknowledgment confirms a flushed stdout write only.
+- By default, 64 queued actions and 64 outstanding speech acknowledgments are allowed. Consume and acknowledge continuously. Saturation fails closed. Cancellation signals the provider and ignores late fragments. At most two provider workers can remain active per live scene, allowing a replacement while a cancelled provider winds down. An uncooperative third-party coroutine can still occupy a slot until it exits. The local client has a 60-second deadline. The CLI exits on provider failure. No automatic retry or lifecycle management of servers.
+- The 8,192-byte prompt guard is a conservative pre-template bound. Exact token budgeting and language quality evaluation remain open. A manual 35B response mixed in an English word and reached the 150-token pack limit. The small model also produced awkward Russian. Neither smoke validates character quality. The tested servers are unauthenticated, and llama.cpp warned about permissive CORS. Use a trusted machine, local files and offline flags. A system-wide offline traffic audit remains pending.
+- The 35B test used the existing Local LLM GGUF in place per operator instruction. Its Q6_K quantization differs from the proposed Q4/Q5 configuration. The alternative 35B MLX download was stopped and its incomplete files removed. No weights, endpoints with credentials or local server binaries are committed.
+
+## Task 4 verification
+
+macOS ARM64, Apple M1 Max, 64 GiB unified memory, CPython 3.12.14, LangGraph 1.3.5. From the project root, activate `source .venv/bin/activate` after syncing.
+
+| Command | Observed result |
+| --- | --- |
+| `.tools/bin/uv sync --offline --locked --cache-dir .uv-cache --extra test` | Task 3 baseline on `d4c9d08` passed 109 tests and Ruff. Repeated after promoting HTTPX to a direct locked dependency. |
+| `pytest -q tests/unit/test_stream_parser.py tests/integration/test_delivery.py` | Red on missing output and DeliveryAck, then missing LocalLLM. Before wiring, the synchronized public turn produced nothing while paused and the restricted reply merged both sentences. Final 37 passed. |
+| `pytest -q tests/integration/test_cli.py --tb=short` | Both mock packs initially printed an extra label per sentence. New flags also failed before implementation. Final 13 passed. |
+| `pytest -q && ruff check . && ruff format --check src tests` | 148 passed, 1 opt-in skip. Lint and formatting clean. |
+
+Further failing tests reproduced an in-flight duplicate returning a provisional receipt, a cross-handle acknowledgment blocked by SQLite, restricted publication before commit, a failed event invalidating newer speech, queue saturation reported as a model error, loss of volatile receipts and replay saturation after 64 segments. The fixes passed along with cancellation of a byte-fragmented HTTP stream, bounded noncooperative providers, late output suppression and interrupted restarts both with and without confirmation.
+
+Manual upgrade used `git archive d4c9d08 src characters` in a temporary directory and the archived source via `PYTHONPATH` to create a remembered claim. The new CLI retained the claim, advanced to revision 2 and recorded 25 of 25 characters printed. Both `numen validate-character` commands passed. Running `numen replay examples/encounter.jsonl --character characters/oracle --db "$D/demo.sqlite" --session demo` twice produced seven revisions, no stale speech at interruption and no actions on the second run.
+
+### Opt-in hardware report
+
+A separate local MLX transport probe used a tiny initialized synthetic Qwen3 architecture, then pretrained 0.6B. Both streamed, detected the closed connection and served another request. The table below uses pretrained models only. The [hardware test](tests/hardware/test_local_llm.py) runs the oracle with the same short Russian question three times, closing a separate 512-token counting request after two answer fragments between turns 2 and 3. First request after server readiness, repeat and post-cancellation are shown in order. TTFT measures model request start to first answer content. Segment time ends at publication. Throughput divides generated token count by total `handle` duration, including prompt work. Server peak RSS comes from Darwin `wait4` over the server's lifetime including a subsequent CLI turn. It excludes other processes and cannot establish total unified memory use.
+
+| Profile | Prompt tokens per turn | Generated tokens | TTFT ms | First segment ms | Completion tokens per turn second | Client close ms | Server peak RSS bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| MLX LM 0.32.2, MLX 0.33.0, Qwen3 0.6B 4-bit | 217 | 19, 19, 19 | 316, 86, 532 | 405, 177, 621 | 45.9, 103.3, 30.2 | 0.176 | 697,532,416 |
+| llama.cpp 1.2.0-dev build 13435 `0c93da0d7`, Qwen4 35B-A3B Heretic Q6_K | 218 | 39, 36, 39 | 874, 877, 903 | 1761, 1694, 1780 | 21.8, 20.9, 21.5 | 0.241 | 30,518,689,792 |
+
+- `NUMEN_TEST_LOCAL_LLM=1 NUMEN_BASE_URL=http://127.0.0.1:18871/v1 pytest -q -s tests/hardware/test_local_llm.py` passed once with `mlx-community/Qwen3-0.6B-4bit` revision `73e3e38d981303bc594367cd910ea6eb48349da8`. The server logged BrokenPipeError on intentional disconnect and served the next request.
+- `NUMEN_TEST_LOCAL_LLM=1 NUMEN_MODEL=qwen4 NUMEN_BASE_URL=http://127.0.0.1:18035/v1 pytest -q -s tests/hardware/test_local_llm.py` passed with the existing `Qwen4-35B-A3B-Heretic-Q6_K.gguf`. Used `--offline -ngl all -c 16384 -np 1 --alias qwen4 --reasoning off` and the checkpoint template. Flash Attention over K/V rows was disabled by the server. It logged task cancellation, released the slot and served the next request. Its three decode rates were 41.59, 41.62 and 42.03 tokens/s. The first CLI smoke rejected paragraph breaks after complete sentences. `pytest -q tests/unit/test_stream_parser.py -k paragraph --tb=short` reproduced that failure. After the fix, the hardware test passed again and `numen run --character characters/oracle --profile local --model qwen4 --base-url http://127.0.0.1:18035/v1 --timings` streamed 11 segments, first at 876 ms. The table reports the rerun.
+- Both test servers were stopped. Client close time measures local stream cleanup only. No claim about GPU stop time or audible latency. Q4/Q5 35B, full system memory and swap, P50/P95 across 50+ representative turns, concurrent voice, vision and rendering, noisy-room and soak targets remain unmeasured.
+
+## Continue development
+
+1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and the [plan](2026-12-18-numen-implementation-plan.en.md). Sync the locked environment, activate it and rerun the verification commands. Reuse existing local model files.
+2. Begin Task 5 only when requested. Write its fake-device tests first. Connect the playback adapter to the existing cancellation and acknowledgment contract. Keep capture, playback and synthesis outside the graph. Do not infer audible delivery from generated tokens.
+3. Keep hardware tests opt-in, document actual results and commit the scoped increment.
+
+| Pending task | Goal |
+| --- | --- |
+| 5 | Voice and interruption |
+| 6 | Consent-scoped vision and identity |
+| 7 | Replaceable digital presentation |
+| 8 | Organizer controls, permitted game actions and reliability |
+| 9 | Replay evaluation, license inventory and field validation |
+
+## Historical Task 3 record
 
 ## Implemented through Task 3
 
@@ -46,21 +105,6 @@ numen replay examples/encounter.jsonl --character characters/radio_operator --se
 ```
 
 Both packs validated. Both traces showed revisions 1–7. Only the oracle proposed speech on the two-second tick. The six-second promise reply stayed queued. At 6.1 simulated seconds the interruption produced listening and no stale speech. Both traces ended idle with no target. The oracle export contained one private player claim and no relationship. These timestamps come from the fixture.
-
-## Continue development
-
-1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and the [plan](2026-12-18-numen-implementation-plan.en.md). Activate the locked environment and rerun the test and lint command above.
-2. Begin Task 4 only when requested. Start with the named parser and delivery tests. Preserve the audience checks, minimal checkpoints and semantic interruption boundary. Verify an actual local server before claiming compatibility. Keep device tests opt-in.
-3. Smoke-test each slice, document evidence and limitations here, and commit verified work.
-
-| Pending task | Goal |
-| --- | --- |
-| 4 | Local streaming inference and cancellable delivery |
-| 5 | Voice and interruption |
-| 6 | Consent-scoped vision and identity |
-| 7 | Replaceable digital presentation |
-| 8 | Organizer controls, permitted game actions and reliability |
-| 9 | Replay evaluation, license inventory and field validation |
 
 ## Historical Task 2 record
 

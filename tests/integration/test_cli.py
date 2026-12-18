@@ -155,3 +155,41 @@ def test_semantic_replay(tmp_path):
         cli("session", "export", "--session", "winter", "--db", str(db)).stdout
     )
     assert [m["kind"] for m in exported["memories"]] == ["player_claim"]
+
+
+def test_local_cli_refuses_remote_host_before_input():
+    run = cli(
+        "run",
+        "--character",
+        "characters/oracle",
+        "--profile",
+        "local",
+        "--base-url",
+        "https://bad.example/v1",
+        stdin="Hello\n",
+    )
+    assert run.returncode == 2 and "loopback" in run.stderr
+    assert not run.stdout
+
+
+def test_cli_confirms_each_printed_segment(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "demo.sqlite"
+    run = cli(
+        "run",
+        "--character",
+        "characters/oracle",
+        "--db",
+        str(path),
+        "--timings",
+        stdin="One\nTwo\n",
+    )
+    assert run.returncode == 0 and "ttft_ms" in run.stderr
+    with sqlite3.connect(path) as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM segments WHERE json_extract(ack,'$.status')='segment.completed'"
+            ).fetchone()[0]
+            == 3
+        )

@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic import Field, StrictBool
 
 from .config import CharacterDefinition
-from .contracts import Event, Identifier, Record
+from .contracts import DeliveryAck, Event, Identifier, Record
 from .policy import Audience
 from .providers.llm import LLMProvider
 from .runtime import Runtime
@@ -49,7 +49,20 @@ async def replay(
                 )
                 result = await runtime.handle(event, audience=step.audience)
                 await runtime.flush_reflection()
-                actions = [] if step.defer_output else [a.type async for a in runtime.actions()]
+                actions = []
+                if not step.defer_output:
+                    async for action in runtime.actions():
+                        actions.append(action.type)
+                        if action.type == "speech.segment":
+                            # Dry run. No player received any of this text.
+                            await runtime.output.ack(
+                                DeliveryAck(
+                                    turn_id=action.turn_id,
+                                    action_id=action.action_id,
+                                    status="segment.cancelled",
+                                    delivered_end=0,
+                                )
+                            )
                 state = runtime.state
                 # Report only semantic signals. Do not print private dialogue.
                 print(

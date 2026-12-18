@@ -12,7 +12,14 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import AwareDatetime, Field, TypeAdapter, model_validator
 
-from .contracts import Identifier, Record, SchemaVersion, TurnResult
+from .contracts import (
+    ActionEnvelope,
+    DeliveryAck,
+    Identifier,
+    Record,
+    SchemaVersion,
+    TurnResult,
+)
 from .knowledge import words
 from .policy import Audience, Policy, Visibility
 from .state import Disposition, Relationship
@@ -100,6 +107,12 @@ class MemoryRepository:
             CREATE TABLE IF NOT EXISTS dispositions(
                 session TEXT, character TEXT, turn_id TEXT, data TEXT NOT NULL,
                 PRIMARY KEY(session, character)
+            );
+            CREATE TABLE IF NOT EXISTS segments(
+                session TEXT, character TEXT, event_hash TEXT, turn_id TEXT, action_id TEXT,
+                sequence INTEGER, length INTEGER, ack TEXT,
+                PRIMARY KEY(session, character, event_hash, sequence),
+                UNIQUE(session, character, action_id)
             );
             CREATE TABLE IF NOT EXISTS maintenance(
                 session_hash TEXT PRIMARY KEY, operation_id TEXT, provenance TEXT
@@ -201,6 +214,78 @@ class MemoryRepository:
             (scope.session_id, scope.character_id),
         ).fetchone()
         return Disposition.model_validate_json(row[0]) if row else None
+
+    def interrupted(
+        self, scope: MemoryScope, event_id: str, revision: int
+    ) -> TurnResult | None:
+        """No final turn receipt, but some output may already have been heard."""
+        rows = self._db.execute(
+            "SELECT turn_id, action_id FROM segments WHERE session=? AND character=? "
+            "AND event_hash=? ORDER BY sequence",
+            (
+                scope.session_id,
+                scope.character_id,
+                hashlib.sha256(event_id.encode()).hexdigest(),
+            ),
+        ).fetchall()
+        if rows:
+            return TurnResult(
+                turn_id=rows[0][0],
+                status="idle",
+                state_revision=revision,
+                action_ids=tuple(row[1] for row in rows),
+            )
+        return None
+
+    def _flush_delivery(self) -> None:
+        # During generation ONLY delivery metadata has been written. Make it
+        # durable before yielding control. Never commit draft character state.
+        if self._db.in_transaction:
+            version = self._db.execute("PRAGMA data_version").fetchone()
+            self._db.commit()
+            self._db.execute("BEGIN IMMEDIATE")
+            if version != self._db.execute("PRAGMA data_version").fetchone():
+                raise RuntimeError("concurrent database change")
+
+    def propose(
+        self, scope: MemoryScope, event_id: str, action: ActionEnvelope, *, streaming: bool
+    ) -> None:
+        self._db.execute(
+            "INSERT INTO segments VALUES (?,?,?,?,?,?,?,NULL)",
+            (
+                scope.session_id,
+                scope.character_id,
+                hashlib.sha256(event_id.encode()).hexdigest(),
+                action.turn_id,
+                action.action_id,
+                action.sequence,
+                len(action.payload.text),
+            ),
+        )
+        if streaming:
+            self._flush_delivery()
+
+    def acknowledge(self, scope: MemoryScope, receipt: DeliveryAck) -> None:
+        self._db.execute(
+            "UPDATE segments SET ack=? WHERE session=? AND character=? AND turn_id=? AND action_id=? "
+            "AND (ack IS NULL OR json_extract(ack, '$.status')='segment.started')",
+            (
+                receipt.model_dump_json(),
+                scope.session_id,
+                scope.character_id,
+                receipt.turn_id,
+                receipt.action_id,
+            ),
+        )
+        self._flush_delivery()
+
+    def deliveries(self, scope: MemoryScope, turn_id: str) -> list[DeliveryAck]:
+        rows = self._db.execute(
+            "SELECT ack FROM segments WHERE session=? AND character=? AND turn_id=? "
+            "AND ack IS NOT NULL ORDER BY sequence",
+            (scope.session_id, scope.character_id, turn_id),
+        )
+        return [DeliveryAck.model_validate_json(row[0]) for row in rows]
 
     def source(self, scope: MemoryScope, source_id: str) -> MemoryRecord | None:
         row = self._db.execute(
@@ -320,4 +405,5 @@ class MemoryRepository:
             self._clear_threads(session_id, "organizer.reset")
             self._db.execute("DELETE FROM memories WHERE session=?", (session_id,))
             self._db.execute("DELETE FROM turns WHERE session=?", (session_id,))
+            self._db.execute("DELETE FROM segments WHERE session=?", (session_id,))
             self._db.execute("DELETE FROM dispositions WHERE session=?", (session_id,))

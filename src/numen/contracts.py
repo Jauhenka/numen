@@ -137,6 +137,19 @@ class LookAt(Record):
 class SpeechSegment(Record):
     text: SpeechText
     voice_id: Identifier
+    emotion: Literal["neutral", "surprise", "curiosity", "joy", "sadness"] = "neutral"
+
+
+class SpeechCancel(Record):
+    """Stop all playback for the envelope's turn, including pending synthesis."""
+
+
+class DeliveryAck(Record):
+    turn_id: Identifier
+    action_id: Identifier
+    status: Literal["segment.started", "segment.completed", "segment.cancelled"]
+    # Exclusive end of a confirmed prefix in Unicode code points. None means unknown.
+    delivered_end: int | None = Field(default=None, strict=True, ge=0, le=1024)
 
 
 class ActionEnvelope(Record):
@@ -146,13 +159,14 @@ class ActionEnvelope(Record):
     turn_id: Identifier
     character_id: Identifier
     sequence: int = Field(ge=1)
-    type: Literal["speech.segment", "expression.set", "attention.look_at"]
-    payload: SpeechSegment | ExpressionSet | LookAt
+    type: Literal["speech.segment", "speech.cancel", "expression.set", "attention.look_at"]
+    payload: SpeechSegment | SpeechCancel | ExpressionSet | LookAt
 
     @model_validator(mode="after")
     def match_payload(self) -> Self:
         expected = {
             "speech.segment": SpeechSegment,
+            "speech.cancel": SpeechCancel,
             "expression.set": ExpressionSet,
             "attention.look_at": LookAt,
         }
