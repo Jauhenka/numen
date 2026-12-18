@@ -82,7 +82,16 @@ async def identity_command(args):
         print(
             "No images saved. Manual play is available. Ctrl-C stops capture.", file=sys.stderr
         )
-        if input("Type I CONSENT to proceed > ") != "I CONSENT":
+        version = repo.privacy_version(args.session)
+        try:
+            answer = input("Type I CONSENT to proceed > ")
+        except EOFError:
+            answer = ""
+        if (
+            answer != "I CONSENT"
+            or version != repo.privacy_version(args.session)
+            or token != ids.enrollment_token(args.session, args.player)
+        ):
             raise ValueError("declined, camera off")
         now = repo.clock()
         grant = (
@@ -105,7 +114,7 @@ async def identity_command(args):
                 ids,
                 args.session,
                 args.player,
-                Device(args.vision_models).samples(),
+                Device(args.vision_models).samples,
                 confirmed=True,
                 enrollment=grant,
             )

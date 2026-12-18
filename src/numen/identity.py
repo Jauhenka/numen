@@ -131,6 +131,10 @@ class IdentityStore:
         consent: ConsentRecord,
         templates: list[Embedding],
     ) -> None:
+        with self.repository.transaction():
+            self._enroll(session_id, player_id, consent, templates)
+
+    def _enroll(self, session_id, player_id, consent, templates):
         if not isinstance(consent, ConsentRecord):
             raise TypeError("consent required")
         consent.require(session_id, player_id, self.repository.clock())
@@ -168,7 +172,9 @@ class IdentityStore:
 
     def end_session(self, session_id: str) -> None:
         self.matcher.reset()
-        self.db.execute("DELETE FROM identity.enrollments WHERE session=?", (session_id,))
+        with self.repository.transaction():
+            self.repository.invalidate_session(session_id, "organizer.end_identity")
+            self.db.execute("DELETE FROM identity.enrollments WHERE session=?", (session_id,))
 
 
 async def check_in(
@@ -182,25 +188,39 @@ async def check_in(
 ) -> IdentityMatch:
     """One attended ceremony. Never report another player's ID to the claimant."""
 
+    repo = store.repository
+    version = repo.privacy_version(session)
+    initial = store.enrollment_token(session, player)
+
     def require_consent():
+        if (
+            version != repo.privacy_version(session)
+            or store.enrollment_token(session, player) != initial
+        ):
+            raise ValueError("check-in superseded")
         if confirmed is not True:
             raise ValueError("explicit confirmation required")
         if enrollment is not None:
             enrollment.require(session, player, store.repository.clock())
-        elif not store.has_consent(session, player):
+        elif not initial:
             raise ValueError("no active enrollment")
 
     require_consent()
     templates = []
     store.matcher.reset()
     try:
-        async with asyncio.timeout(15), aclosing(samples):
-            async for sample in samples:
+        # A hardware factory checks the same grant on the event loop immediately
+        # before extracting features. Synthetic vectors are already available.
+        source = samples(require_consent) if callable(samples) else samples
+        async with asyncio.timeout(15), aclosing(source) as stream:
+            async for sample in stream:
                 require_consent()
                 if enrollment is not None:
                     templates.append(sample)
                     if len(templates) == 3:
-                        store.enroll(session, player, enrollment, templates)
+                        with repo.transaction():
+                            require_consent()
+                            store._enroll(session, player, enrollment, templates)
                         return IdentityMatch()
                 else:
                     match = store.recognize(session, sample)

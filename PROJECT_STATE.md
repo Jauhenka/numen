@@ -21,14 +21,18 @@ Development Mac, M1 Max 64 GiB, Python 3.12.14. Baseline `4d1c5f8` passed 180 te
 
 | Command or exercise | Observed result |
 | --- | --- |
-| `pytest -q tests/unit/test_identity.py tests/integration/test_encounter.py` | Red on missing identity, then missing vision. Four remaining failures included missing watcher and an ordinary reply instead of clarification. Final 33 passed including all seven named cases. |
+| `pytest -q tests/unit/test_identity.py tests/integration/test_encounter.py` | Red on missing identity, then missing vision. Four remaining failures included missing watcher and an ordinary reply instead of clarification. Final 39 passed including all seven named cases. |
 | `pytest -q tests/integration/test_cli.py` | Missing command and flags initially failed. A short session also exposed a startup status race. The new controls and missing-model fallback pass in the suite. |
 | `.tools/bin/uv sync --offline --cache-dir .uv-cache --extra test --extra audio --extra vision` and `.tools/bin/uv pip check --offline --cache-dir .uv-cache` | Populated cache installed the vision wheel. 56 packages compatible. |
-| `pytest -q && ruff check . && ruff format --check src tests` | 217 passed, 12 opt-in skips. Lint and formatting clean. |
+| `pytest -q && ruff check . && ruff format --check src tests` | 228 passed, 12 opt-in skips. Lint and formatting clean. |
 | `(cd .tools/vision && shasum -a 256 -c ../../docs/vision-checksums.txt)` | Both downloaded ONNX files matched their upstream Git LFS SHA-256 values. |
 | `NUMEN_TEST_VISION=1 pytest -q tests/hardware/test_camera.py` | One model-only pass, two device skips. YuNet found no faces on a blank input. SFace returned 128 finite features from a synthetic crop. This checks CPU execution only. |
 
 Additional red-to-green tests caught check-in access after game end, out-of-order votes and a permissions change on an open sidecar. Manual synthetic walkthrough used `numen.cli.main`, a temporary SQLite database, simulated terminal consent and a fake sample source. Enrollment, separate verification, a returning checked-in player saving a moonstone claim, revocation and refusal of the next check all passed. No physical capture.
+
+Review regressions first reproduced an in-progress enrollment surviving withdrawal, feature extraction after consent expiry and identity writes joining an unrelated model transaction. The camera worker now checks permission on the event loop immediately before embedding. Saving checks the original enrollment token and game maintenance version again under the writer reservation. End, reset or revocation invalidates an older ceremony. Conflicting writes fail busy. A separate synthetic threaded capture completed three enrollment samples, two verification votes and both device releases.
+
+Other tests reproduced stale attribution after revocation, a healthy camera timing out when a consumer was slow, mixed known and unknown listeners bypassing clarification, an interrupted consent prompt returning success and camera-off commands being ignored in automatic voice modes. The fixes pass. Fresh-install checks used a Git archive and the local offline cache. The base environment ran the mock suite without OpenCV or speech packages. Both characters validated, all seven replay steps matched expectations, and enabling both extras passed the four CPU voice checks and one CPU vision check. No live camera was opened.
 
 ## Continue development
 

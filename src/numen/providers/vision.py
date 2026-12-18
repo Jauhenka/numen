@@ -161,21 +161,22 @@ class OpenCV:
 class Device:
     """A single owner thread with a latest-only geometry slot and bounded lifetime."""
 
-    def __init__(self, folder, *, index=0):
+    def __init__(self, folder, *, index=0, clock=None):
         self.folder = folder
         self.index = index
+        self.clock = clock
 
     async def frames(self):
-        async with aclosing(self._stream(False)) as source:
+        async with aclosing(self._stream(None)) as source:
             async for faces in source:
                 yield faces
 
-    async def samples(self):
-        async with aclosing(self._stream(True)) as source:
+    async def samples(self, authorize):
+        async with aclosing(self._stream(authorize)) as source:
             async for sample in source:
                 yield sample
 
-    async def _stream(self, matching):
+    async def _stream(self, authorize):
         import asyncio
         from collections import deque
         from threading import Event as Stop
@@ -184,11 +185,23 @@ class Device:
 
         from numen.identity import Embedding
 
+        matching = authorize is not None
+        loop = asyncio.get_running_loop()
+        clock = self.clock or monotonic
         latest = deque(maxlen=1)
+        last = clock()
+
+        async def permitted():
+            if stop.is_set():
+                return False
+            authorize()
+            return True
+
         stop = Stop()
         done = Stop()
 
         def worker():
+            nonlocal last
             capture = None
             try:
                 model = OpenCV(self.folder, matching=matching)
@@ -213,6 +226,7 @@ class Device:
                     faces = [f for f, _ in found]
                     if not matching:
                         latest.append(faces)
+                        last = clock()
                     elif gate.ready(faces, start):
                         _, row = found[0]
                         x, y, w, h = row[:4]
@@ -223,13 +237,18 @@ class Device:
                             or y + h > image.shape[0]
                         ):
                             return
-                        if stop.is_set():
+                        if (
+                            stop.is_set()
+                            or not asyncio.run_coroutine_threadsafe(permitted(), loop).result(1)
+                            or stop.is_set()
+                        ):
                             return
                         latest.append(
                             Embedding(
                                 track_id=track, at_s=start, values=model.embed(image, row)
                             )
                         )
+                        last = clock()
                     del image, found
                     stop.wait(max(0, 0.05 - (monotonic() - start)))
             except Exception:  # noqa: BLE001 - no device or model data in diagnostics
@@ -243,11 +262,9 @@ class Device:
 
         thread = Thread(target=worker, daemon=True, name="numen-camera")
         thread.start()
-        last = monotonic()
         try:
-            while not done.is_set() and monotonic() - last < 5:
+            while not done.is_set() and clock() - last < 5:
                 if latest:
-                    last = monotonic()
                     yield latest.popleft()
                 else:
                     await asyncio.sleep(0.01)

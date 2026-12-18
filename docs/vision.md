@@ -46,7 +46,7 @@ Obtain permission from everyone in the camera area before enabling it.
 numen run --character characters/oracle --camera on
 ```
 
-Add `--input voice --voice-mode ptt` for push-to-talk. The terminal reports camera status. Enter `/camera-off` in text or push-to-talk mode. On macOS, the printed `kill -USR1 PID` command also disables capture during speech or automatic listening. Ctrl-C exits. A blocking native call can take time to return. Check the camera indicator. If capture fails, play continues with the remaining inputs.
+Add `--input voice --voice-mode ptt` for push-to-talk. The terminal reports camera status. Enter `/camera-off` in an interactive terminal in text or any voice mode. On macOS, the printed `kill -USR1 PID` command also disables capture during speech or automatic listening. Ctrl-C exits. A blocking native call can take time to return. Check the camera indicator. If capture fails, play continues with the remaining inputs.
 
 Only temporary geometry reaches [tracking](../src/numen/providers/vision.py). No embedding model is loaded. A worker targets 20 Hz, resizes to at most 640 pixels wide and exposes the latest detections. Position changes within a normalized distance of 0.08 are coalesced. Nearest tracks can switch at crossings. Gaze, arrivals and departures never grant identity. The live camera CLI is public and excludes `--player`. The microphone is always public. When several people could have spoken, the character asks who spoke without retrieving memory or calling the LLM.
 
@@ -62,7 +62,7 @@ numen identity check --db "$DB" --session winter --player p1
 numen run --character characters/oracle --db "$DB" --session winter --player p1 --check-in
 ```
 
-Each command requires the participant to type `I CONSENT` on an interactive terminal before camera sampling. Look straight ahead in even light. Ctrl-C aborts. Enrollment stores three templates. Standalone check reports a match only for the claimed ID. `--check-in` repeats the check before a private typed session with a separately verified speaker. Access is rechecked before each typed turn. Close the terminal when the verified participant leaves. Matching cannot verify the speaker, determine roles, or secure an unattended terminal.
+Each command requires the participant to type `I CONSENT` on an interactive terminal before camera sampling. Look straight ahead in even light. Ctrl-C aborts. Enrollment stores three templates. The worker checks consent immediately before computing a template. Withdrawal or game end invalidates an unfinished enrollment. A cancelled prompt returns a nonzero exit code. Standalone check reports a match only for the claimed ID. `--check-in` repeats the check before a private typed session with a separately verified speaker. Access is rechecked before each typed turn. Close the terminal when the verified participant leaves. Matching cannot verify the speaker, determine roles, or secure an unattended terminal.
 
 [IdentityStore](../src/numen/identity.py) accepts time-limited game and player consent. Check-in waits for three stable, high-confidence detections and spaces samples by at least 0.5 s. Multiple faces abort. A lost or displaced face after sampling also aborts. Matching compares normalized vectors by maximum cosine per player. Initial settings require 0.55 similarity, a 0.10 lead over the next player, and two consistent votes 0.25–2 s apart on one track. These settings are uncalibrated. There is no liveness or spoof detection. A miss or tie grants nothing. Use manual identification when uncertain.
 

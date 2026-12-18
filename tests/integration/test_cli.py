@@ -279,3 +279,92 @@ def test_organizer_ends_enrollment_without_erasing_fiction(tmp_path):
     assert "moonstone" in cli("session", "export", *args).stdout
     revoke = cli("identity", "revoke", *args, "--player", "a")
     assert revoke.returncode == 0 and "moonstone" not in cli("session", "export", *args).stdout
+
+
+@pytest.mark.parametrize("exit_signal", [EOFError, KeyboardInterrupt])
+def test_checkin_abort_is_unsuccessful(tmp_path, monkeypatch, exit_signal):
+    from numen.cli import main
+
+    def abort(prompt):
+        raise exit_signal()
+
+    monkeypatch.setattr("builtins.input", abort)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "numen",
+            "identity",
+            "enroll",
+            "--session",
+            "g",
+            "--player",
+            "p",
+            "--db",
+            str(tmp_path / "g.sqlite"),
+        ],
+    )
+    assert main() != 0
+
+
+@pytest.mark.parametrize("mode", ["half", "duplex", "ptt"])
+async def test_camera_off_works_in_voice_modes(mode, monkeypatch):
+    import asyncio
+    from argparse import Namespace
+    from types import SimpleNamespace
+
+    from numen import voice
+    from numen.cli import _voice
+    from numen.providers import audio
+
+    stopped = asyncio.Event()
+
+    async def disable():
+        stopped.set()
+
+    class TestDevice:
+        sample_rate = 16000
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def listen(self, mic):
+            controls[0]()
+            await asyncio.wait_for(stopped.wait(), 1)
+
+    from numen.playback import VoiceHealth
+
+    TestDevice.health = VoiceHealth()
+    controls = []
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "add_reader", lambda fd, cb: controls.append(cb))
+    monkeypatch.setattr(loop, "remove_reader", lambda fd: None)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readline", lambda: "/camera-off\n")
+    for name in ("Whisper", "Piper", "Microphone", "Speaker", "WebRTCVAD", "ReferenceEcho"):
+        monkeypatch.setattr(audio, name, TestDevice)
+    monkeypatch.setattr(voice, "VoiceSession", TestDevice)
+    await _voice(
+        SimpleNamespace(disable_camera=disable),
+        SimpleNamespace(language="en"),
+        Namespace(
+            camera="on",
+            voice_mode=mode,
+            piper_voice=None,
+            audio_models=Path("."),
+            speed=1,
+            vad=2,
+            echo_threshold=0.65,
+            endpoint_ms=440,
+            onset_ms=100,
+            timings=False,
+        ),
+    )
+    assert stopped.is_set()

@@ -272,7 +272,20 @@ class Runtime:
             next_greeting=now + (saved.cooldown_remaining if saved else 0),
         )
 
+    async def refresh_privacy(self) -> None:
+        """Discard cached authority and pending input after organizer deletion."""
+        if self.memory and self._scene.live:
+            version = self.memory.privacy_version(self.scope.session_id)
+            if version != self._scene.privacy_version:
+                await self._scene.stop()
+                self._scene.audience = Audience()
+                self._scene.version += 1
+                self._scene.onset = None
+                self._scene.live = None
+                self._scene.privacy_version = version
+
     async def _refresh(self) -> None:
+        await self.refresh_privacy()
         invalidate = self._scene.version != self._audience_version
         if self.memory:
             version = self.memory.privacy_version(self.scope.session_id)
@@ -347,6 +360,7 @@ class Runtime:
     async def finish_speech(self, start_id: str, text: str = "") -> TurnResult | None:
         """An endpoint can only settle its own onset, even across unrelated ticks."""
         async with self._lock:
+            await self._refresh()
             epoch = self.speech_epoch(start_id)
             if epoch is None:
                 return None
@@ -367,6 +381,7 @@ class Runtime:
             self.scope.session_id,
         ):
             raise ValueError("event outside runtime scope")
+        await self.refresh_privacy()
         audience = audience.model_copy(deep=True) if audience else Audience()
         pending = self._scene.pending
         if existing := pending.get(event.event_id):
@@ -442,11 +457,25 @@ class Runtime:
                     proposals.append(action.action_id)
                     return action
 
+                # Count explicit unknown listeners before narrowing permissions.
+                # A low-confidence track alone does not imply a second person.
+                listeners = max(
+                    len(self.state.tracks),
+                    len(audience.known_ids) + int(audience.unknown_present),
+                )
                 audience = self.state.effective_audience(audience, event)
                 recent = tuple(self._recent) if not audience.unknown_present else ()
                 reply = ReplyStream(self._voice_id, publish, self.clock, self._scene.workers)
                 self.timings = reply.timings
-                context = TurnContext(event, audience, self.state, self.clock(), reply, recent)
+                context = TurnContext(
+                    event,
+                    audience,
+                    self.state,
+                    self.clock(),
+                    reply,
+                    recent,
+                    listeners=listeners,
+                )
                 if version != (self._scene.version, self._scene.interrupt):
                     context.preempted = True
                 self.last_node_ms.clear()

@@ -90,6 +90,7 @@ class VoiceSession:
 
     async def begin(self, utterance_id: str):
         # Never reassert old permissions after an external scene change.
+        await self.runtime.refresh_privacy()
         if self.runtime.interruption_epoch != self._authority_epoch:
             self.audience = Audience()
         self._utterance = utterance_id

@@ -133,6 +133,8 @@ class MemoryRepository:
     def transaction(self) -> Iterator[None]:
         # Reserve the writer before invoking the graph. A second process fails
         # fast rather than dispatching the same event from an outdated revision.
+        if self._db.in_transaction:
+            raise sqlite3.OperationalError("writer busy, retry after completion")
         self._db.execute("BEGIN IMMEDIATE")
         with self._db:
             yield
@@ -384,6 +386,9 @@ class MemoryRepository:
             for (thread_id,) in rows:
                 if thread_id.startswith(session_id + "/"):
                     saver.delete_thread(thread_id)
+        self.invalidate_session(session_id, operation)
+
+    def invalidate_session(self, session_id: str, operation: str) -> None:
         # One non-player receipt per game invalidates active adapters' local buffers.
         self._db.execute(
             "INSERT OR REPLACE INTO maintenance VALUES (?,?,?)",

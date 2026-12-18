@@ -50,7 +50,7 @@ async def test_sole_participant_in_memory():
     from numen.identity import Matcher
     from numen.providers.vision import Device
 
-    async with asyncio.timeout(14), aclosing(Device(ROOT).samples()) as source:
+    async with asyncio.timeout(14), aclosing(Device(ROOT).samples(lambda: None)) as source:
         first = await anext(source)
         matcher = Matcher()
         for _ in range(2):

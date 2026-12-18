@@ -88,7 +88,7 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
                 file=sys.stderr,
             )
             return
-        if args.voice_mode == "ptt":
+        if args.voice_mode == "ptt" or (args.camera == "on" and sys.stdin.isatty()):
 
             def toggle():
                 line = sys.stdin.readline()
@@ -99,13 +99,16 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
                     loop.remove_reader(sys.stdin)
                     mic.pressed = False
                     return
+                if args.voice_mode != "ptt":
+                    return
                 mic.pressed = not mic.pressed
                 print("Listening" if mic.pressed else "Released", file=sys.stderr)
 
             loop = asyncio.get_running_loop()
             loop.add_reader(sys.stdin, toggle)
             devices.callback(loop.remove_reader, sys.stdin)
-            print("Press Return to start speaking and again to release.", file=sys.stderr)
+            if args.voice_mode == "ptt":
+                print("Press Return to start speaking and again to release.", file=sys.stderr)
         print(f"Voice active ({language}, {args.voice_mode}) · Ctrl-C to exit", file=sys.stderr)
         async with VoiceSession(
             runtime,
@@ -308,4 +311,5 @@ def main() -> int:
         return 2
     except KeyboardInterrupt:
         print()
+        return 130
     return 0

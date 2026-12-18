@@ -32,10 +32,8 @@ class Audience(Record):
 
 class Policy:
     @staticmethod
-    def needs_clarification(audience: Audience, tracks: int) -> bool:
-        return (tracks > 1 or len(audience.known_ids) > 1) and (
-            audience.unknown_present or audience.speaker_id is None
-        )
+    def needs_clarification(audience: Audience, listeners: int) -> bool:
+        return listeners > 1 and (audience.unknown_present or audience.speaker_id is None)
 
     @staticmethod
     def allowed_visibility(audience: Audience, visibility: str) -> bool:

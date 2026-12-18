@@ -296,6 +296,7 @@ class TurnContext:
     reply: ReplyStream
     recent: tuple[str, ...] = ()
     proactive: bool = False
+    listeners: int = 0
     buffered: bool = False
     valid: bool = False
     preempted: bool = False

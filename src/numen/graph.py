@@ -149,7 +149,7 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
 
     async def generate(state: TurnState, context: TurnContext) -> TurnState:
         if context.event.type == "speech.final" and Policy.needs_clarification(
-            context.audience, len(context.character.tracks)
+            context.audience, context.listeners
         ):
             # A fixed clarification needs neither retrieval nor a model call.
             context.buffered = context.valid = True

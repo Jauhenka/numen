@@ -286,3 +286,217 @@ async def test_ambient_device_never_embeds_and_releases(monkeypatch):
         for _ in range(4):
             assert (await anext(frames))[0].y == 0.25
     assert calls == [False, "released"]
+
+
+async def test_withdrawal_wins_against_pending_enrollment(tmp_path):
+    import pytest
+
+    from numen.identity import check_in
+    from numen.memory import MemoryRepository
+
+    path = tmp_path / "race.sqlite"
+    now = datetime.now(UTC)
+    grant = ConsentRecord(
+        session_id="game",
+        player_id="alice",
+        granted=True,
+        granted_at=now,
+        expires_at=now + timedelta(minutes=3),
+    )
+    with MemoryRepository(path) as repo, MemoryRepository(path) as other:
+        ids = IdentityStore(repo)
+        admin = IdentityStore(other)
+
+        async def samples(action):
+            yield Embedding(track_id="a", at_s=0, values=(1.0, 0.0))
+            action()
+            for t in (1, 2):
+                yield Embedding(track_id="a", at_s=t, values=(1.0, 0.0))
+
+        for action in (
+            lambda: admin.revoke("game", "alice"),
+            lambda: admin.end_session("game"),
+            lambda: other.reset("game"),
+        ):
+            with pytest.raises(ValueError):
+                await check_in(
+                    ids, "game", "alice", samples(action), confirmed=True, enrollment=grant
+                )
+            assert not ids.has_consent("game", "alice")
+
+
+async def test_camera_never_embeds_after_consent_expires(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import pytest
+
+    from numen.identity import check_in
+    from numen.memory import MemoryRepository
+    from numen.providers import vision
+
+    now = datetime.now(UTC)
+    calls = []
+
+    class Source:
+        def isOpened(self):
+            return True
+
+        def read(self):
+            nonlocal now
+            now += timedelta(seconds=5)
+            return True, SimpleNamespace(shape=(320, 320, 3))
+
+        def release(self):
+            calls.append("released")
+
+    class Model:
+        def __init__(self, path, matching):
+            pass
+
+        def detect(self, image):
+            return [(Face(x=0.1, y=0.2, confidence=0.99), (60, 60, 100, 100))]
+
+        def embed(self, image, row):
+            calls.append("embedded")
+            return (1.0, 0.0)
+
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace(VideoCapture=lambda _: Source()))
+    monkeypatch.setattr(vision, "OpenCV", Model)
+    grant = ConsentRecord(
+        session_id="game",
+        player_id="alice",
+        granted=True,
+        granted_at=now,
+        expires_at=now + timedelta(seconds=2),
+    )
+    with MemoryRepository(tmp_path / "g.sqlite", clock=lambda: now) as repo:
+        ids = IdentityStore(repo)
+        with pytest.raises((OSError, ValueError)):
+            await check_in(
+                ids,
+                "game",
+                "alice",
+                vision.Device(None).samples,
+                confirmed=True,
+                enrollment=grant,
+            )
+        assert calls == ["released"]
+
+
+async def test_revoke_during_speech_invalidates_its_authority(tmp_path):
+    model = llm()
+    async with Runtime.open(
+        PACK, model, session_id="game", db_path=tmp_path / "privacy.sqlite"
+    ) as game:
+        await game.handle(event("speech.started", "start"), audience=A)
+        IdentityStore(game.memory).revoke("game", "alice")
+        await game.finish_speech("start", "Янтарный ключ")
+        assert not model.requests and game.state.last_known_speaker is None
+
+
+async def test_healthy_worker_survives_delayed_consumer(monkeypatch):
+    import sys
+    from contextlib import aclosing
+    from types import SimpleNamespace
+
+    from numen.providers import vision
+
+    class Capture:
+        def isOpened(self):
+            return True
+
+        def read(self):
+            return True, SimpleNamespace(shape=(320, 320, 3))
+
+        def release(self):
+            pass
+
+    class Model:
+        def __init__(self, path, matching):
+            pass
+
+        def detect(self, image):
+            return [(Face(x=0.25, y=0, confidence=1), None)]
+
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace(VideoCapture=lambda _: Capture()))
+    monkeypatch.setattr(vision, "OpenCV", Model)
+    from threading import Event as Flag
+    from threading import current_thread, main_thread
+
+    fresh = Flag()
+    now = 0
+
+    def clock():
+        if now and current_thread() is not main_thread():
+            fresh.set()
+        return now
+
+    async with aclosing(vision.Device(None, clock=clock).frames()) as frames:
+        await anext(frames)
+        now = 6
+        assert await asyncio.to_thread(fresh.wait, 2)
+        assert (await anext(frames))[0].x == 0.25
+
+
+async def test_known_plus_unknown_listener_triggers_clarification():
+    model = llm()
+    game = Runtime(PACK, model, session_id="game")
+    await game.handle(
+        event("speech.final", "who", text="hello"),
+        audience=Audience(known_ids=("alice",), unknown_present=True),
+    )
+    assert not model.requests
+    assert any(
+        [
+            "кто" in a.payload.text.lower()
+            async for a in game.actions()
+            if a.type == "speech.segment"
+        ]
+    )
+
+
+async def test_identity_writes_reject_busy_cognitive_writer(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class Busy:
+        async def stream(self, request):
+            started.set()
+            await release.wait()
+            raise RuntimeError("test rollback")
+            yield
+
+    async with Runtime.open(
+        PACK, Busy(), session_id="game", db_path=tmp_path / "writer.sqlite"
+    ) as game:
+        ids = IdentityStore(game.memory)
+        now = datetime.now(UTC)
+        consent = ConsentRecord(
+            session_id="game",
+            player_id="alice",
+            granted=True,
+            granted_at=now,
+            expires_at=now + timedelta(minutes=5),
+        )
+        v = Embedding(track_id="t", at_s=1, values=(1.0, 0.0))
+        ids.enroll("game", "alice", consent, [v])
+        token = ids.enrollment_token("game", "alice")
+        task = asyncio.create_task(game.handle(event("text.input", "blocked", text="Hello")))
+        await asyncio.wait_for(started.wait(), 2)
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                ids.end_session("game")
+            with pytest.raises(sqlite3.OperationalError):
+                ids.enroll("game", "alice", consent, [v])
+        finally:
+            release.set()
+            with pytest.raises(RuntimeError):
+                await task
+        assert ids.enrollment_token("game", "alice") == token
+        ids.end_session("game")
+        assert not ids.has_consent("game", "alice")
