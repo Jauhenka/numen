@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from . import vision_cli
 from .config import CharacterDefinition, load_character
 from .contracts import DeliveryAck, Event
 from .memory import MemoryRepository
@@ -38,6 +39,8 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None
         return
     if args.input == "voice" and args.language:
         character = character.model_copy(update={"language": args.language})
+    if args.check_in:
+        args.check_in_token = await vision_cli.identity_command(args)
     audience = Audience()
     if args.player:
         audience = Audience(
@@ -46,9 +49,10 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None
             unknown_present=False,
             speaker_id=args.player,
         )
-    async with Runtime.open(
-        character, provider, session_id=args.session, db_path=args.db
-    ) as runtime:
+    async with (
+        Runtime.open(character, provider, session_id=args.session, db_path=args.db) as runtime,
+        vision_cli.camera_session(runtime, args),
+    ):
         if args.input == "voice":
             await _voice(runtime, character, args)
             print("Voice unavailable · text fallback", file=sys.stderr)
@@ -87,7 +91,11 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
         if args.voice_mode == "ptt":
 
             def toggle():
-                if not sys.stdin.readline():
+                line = sys.stdin.readline()
+                if args.camera == "on" and line.strip() == "/camera-off":
+                    asyncio.create_task(runtime.disable_camera())
+                    return
+                if not line:
                     loop.remove_reader(sys.stdin)
                     mic.pressed = False
                     return
@@ -121,6 +129,10 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
 
 async def _display(runtime: Runtime, event: Event, audience: Audience, name: str):
     task = asyncio.create_task(runtime.handle(event, audience=audience))
+    return await _drain_until(runtime, task, name)
+
+
+async def _drain_until(runtime, task, name):
     task.add_done_callback(lambda _: runtime.output.ready.set())
     prefix = f"{name}> "
     try:
@@ -147,6 +159,20 @@ async def _display(runtime: Runtime, event: Event, audience: Audience, name: str
             print(flush=True)
 
 
+async def _camera_line(interactive):
+    if not interactive:
+        return (await asyncio.to_thread(input)).strip()
+    print("> ", end="", flush=True)
+    ready = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    loop.add_reader(sys.stdin, ready.set)
+    try:
+        await ready.wait()
+        return input().strip()
+    finally:
+        loop.remove_reader(sys.stdin)
+
+
 async def _terminal(
     runtime: Runtime, audience: Audience, name: str, args: argparse.Namespace
 ) -> None:
@@ -155,13 +181,27 @@ async def _terminal(
         print(f"{name} ({args.profile}) · /quit to exit")
     while True:
         try:
-            line = input("> " if interactive else "").strip()
+            if args.camera == "on":
+                line = await _drain_until(
+                    runtime, asyncio.create_task(_camera_line(interactive)), name
+                )
+                if line == "/camera-off":
+                    await runtime.disable_camera()
+                    continue
+            else:
+                line = input("> " if interactive else "").strip()
         except EOFError:
             return
         if line == "/quit":
             return
         if not line:
             continue
+        if args.check_in:
+            ids = vision_cli.IdentityStore(runtime.memory)
+            token = ids.enrollment_token(args.session, args.player)
+            if not token or token != args.check_in_token:
+                print("Check-in expired or withdrawn. Ending session.", file=sys.stderr)
+                return
         remember = line.split(maxsplit=1)[0] == "/remember"
         if remember:
             if not runtime.memory or not audience.speaker_id:
@@ -245,15 +285,23 @@ def main() -> int:
         sub.add_argument("--session", required=True)
         if operation == "delete-subject":
             sub.add_argument("--player", required=True)
+    vision_cli.add_commands(commands, run)
     args = parser.parse_args()
     try:
-        if args.command == "session":
+        if args.command == "identity":
+            asyncio.run(vision_cli.identity_command(args))
+        elif args.command == "session":
             _session(args)
         elif args.command == "validate-character":
             print(f"Valid character: {load_character(args.character).id}")
         else:
             if args.command == "run" and args.faction and not args.player:
                 parser.error("--faction requires --player")
+            if args.command == "run":
+                if args.camera == "on" and args.player:
+                    parser.error("anonymous camera mode cannot assert --player")
+                if args.check_in and (args.input != "text" or not args.player or not args.db):
+                    parser.error("--check-in requires verified text with --player and --db")
             asyncio.run(_run(load_character(args.character), args))
     except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
         print(f"numen: {str(exc)!r}", file=sys.stderr)

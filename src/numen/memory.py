@@ -1,7 +1,9 @@
 """SQLite domain store. Graph execution data lives in a separate SQLite file."""
 
 import hashlib
+import os
 import sqlite3
+import stat
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -88,6 +90,8 @@ class MemoryRepository:
     def __init__(self, path: Path, *, clock: Callable[[], datetime] = _now):
         self.path = path.resolve()
         self.checkpoint_path = self.path.with_name(self.path.name + ".checkpoints.sqlite")
+        self.identity_path = self.path.with_name(self.path.name + ".identity.sqlite")
+        self._attached = False
         self.clock = clock
         for file in (self.path, self.checkpoint_path):
             if not file.exists():
@@ -386,10 +390,44 @@ class MemoryRepository:
             (hashlib.sha256(session_id.encode()).hexdigest(), str(uuid4()), operation),
         )
 
+    def identity_db(self) -> sqlite3.Connection:
+        """Attach only for enrollment or cleanup. Never export the sidecar."""
+        path = self.identity_path
+        if not self._attached:
+            try:
+                path.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise PermissionError("identity store requires a private owner-only file")
+        if self._attached and self._identity_node != (info.st_dev, info.st_ino):
+            raise PermissionError("identity file replaced")
+        if not self._attached:
+            self._identity_node = (info.st_dev, info.st_ino)
+            self._db.execute("ATTACH DATABASE ? AS identity", (str(path),))
+            self._db.execute("PRAGMA identity.secure_delete = ON")
+            self._db.execute("""CREATE TABLE IF NOT EXISTS identity.enrollments(
+                session TEXT, player TEXT, token TEXT, granted REAL, expires REAL,
+                templates BLOB NOT NULL, PRIMARY KEY(session, player)
+            )""")
+            self._attached = True
+        return self._db
+
     def delete_subject(self, session_id: str, subject_id: str) -> None:
         session_id = _identifier.validate_python(session_id)
         subject_id = _identifier.validate_python(subject_id)
         with self.transaction():
+            if self._attached or self.identity_path.exists():
+                self.identity_db().execute(
+                    "DELETE FROM identity.enrollments WHERE session=? AND player=?",
+                    (session_id, subject_id),
+                )
             self._clear_threads(session_id, "organizer.delete_subject")
             self._db.execute(
                 """
@@ -402,6 +440,10 @@ class MemoryRepository:
     def reset(self, session_id: str) -> None:
         session_id = _identifier.validate_python(session_id)
         with self.transaction():
+            if self._attached or self.identity_path.exists():
+                self.identity_db().execute(
+                    "DELETE FROM identity.enrollments WHERE session=?", (session_id,)
+                )
             self._clear_threads(session_id, "organizer.reset")
             self._db.execute("DELETE FROM memories WHERE session=?", (session_id,))
             self._db.execute("DELETE FROM turns WHERE session=?", (session_id,))

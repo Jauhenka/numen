@@ -145,6 +145,10 @@ For embedding, run one [VoiceSession](src/numen/voice.py) as an async context ma
 
 An embedded session defaults to an unknown audience. A change of listeners or an external interruption invalidates previously supplied permissions. Start a new session with freshly verified permissions to restore them. At capacity, a new onset still interrupts and drops the incoming utterance. Recognition times out after 20 seconds or 5 seconds from reading the endpoint. The timeout excludes language generation and playback.
 
+## Camera and player identity
+
+The camera and recognition are both off by default. See the [setup, consent and privacy guide](docs/vision.md) for anonymous gaze, manual ID, opt-in enrollment, check-in, revocation and camera shutdown. Always obtain permission before opening a camera. Ambient tracking never compares faces. A match alone cannot authorize private speech.
+
 ## Replay a live encounter
 
 ```sh
@@ -230,6 +234,7 @@ The [Pydantic models](src/numen/config.py) define the supported subset of the sp
 
 ```mermaid
 flowchart LR
+    V[Anonymous camera tracking] --> A
     A[Text or semantic events] --> B[Runtime scope and duplicate check]
     B --> C
     subgraph LangGraph
@@ -256,7 +261,7 @@ flowchart LR
 `runtime.actions()` drains once and finishes when empty. To consume public speech during generation, run `runtime.handle` as an asyncio task. Wait for `runtime.output.ready` or task completion, drain, then repeat until the task is done. The [terminal](src/numen/cli.py) demonstrates this pattern. Runtime owns the coordinator’s producer lifecycle. An independent producer must call `turn_id = output.begin(run_id)` before `await output.submit(action)` and `output.finish(turn_id)` when generation ends. Only the active run and turn can submit increasing sequence numbers. It prints a single line per turn and confirms each flushed segment. A terminal receipt only confirms a write to stdout.
 
 - A `speech.segment` carries text, pack voice ID and bounded emotion. Sequence numbers increase within a turn across speech and presentation cues. Speech ends at sentence punctuation or a 240-character phrase cap. The parser limits a reply to 1,024 characters. A typed directive or `<emotion="joy">` can select joy, sadness, surprise or curiosity. Invalid emotion values become neutral. Unsupported markup, controls and incomplete tags can reject a response. No command execution is available. Public segments already delivered cannot be withdrawn.
-- Await `runtime.interrupt("barge-in")` from the adapter, or send a `speech.started` event. Both revoke pending output immediately and request upstream cancellation. Process `speech.cancel` ahead of queued work, stop the matching turn and discard any asynchronous synthesis result for it. Respect the run and turn IDs across reconnects. Device playback is outside this slice.
+- Await `runtime.interrupt("barge-in")` from the adapter, or send a `speech.started` event. Both revoke pending output immediately and request upstream cancellation. Process `speech.cancel` ahead of queued work, stop the matching turn and discard any asynchronous synthesis result for it. Respect the run and turn IDs across reconnects. Voice playback runs outside the graph.
 - Send `await runtime.output.ack(DeliveryAck(turn_id=action.turn_id, action_id=action.action_id, status="segment.completed"))` only for confirmed completion. Import `DeliveryAck` from `numen.contracts`. Report `segment.started` and `segment.cancelled` with an optional exclusive `delivered_end` in Unicode code points from the start of that segment. Unknown progress stays unknown. Terminal receipts are idempotent. Inspect `runtime.output.receipts` for recent terminal reports or `runtime.memory.deliveries(runtime.scope, turn_id)` with a database.
 - Drain and acknowledge regularly. The default limits are 64 queued actions and 64 speech segments awaiting acknowledgment. A full queue raises `BufferError`. A turn with any durable segment record will not be replayed. Recover from an interrupted response with a new event. The replay command discards simulated speech with a confirmed range of zero.
 - A replacement [LLMProvider](src/numen/providers/llm.py) yields text or directive fragments. Requests carry run and turn IDs, persona instructions, user data, allowed intentions and an output token limit. Restricted lore, private memory, remembered input and recent dialogue require whole-turn validation and commit before publication. Unknown audiences receive public context only.

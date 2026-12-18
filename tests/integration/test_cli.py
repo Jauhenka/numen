@@ -208,3 +208,74 @@ def test_voice_unprovisioned_falls_back_without_accessing_devices(tmp_path):
     )
     assert run.returncode == 0 and "Кто потревожил" in run.stdout
     assert "text fallback" in run.stderr and "Traceback" not in run.stderr
+
+
+def test_checkin_rejects_noninteractive_and_camera_off_works(tmp_path):
+    result = cli(
+        "identity",
+        "enroll",
+        "--session",
+        "game",
+        "--db",
+        tmp_path / "g.sqlite",
+        "--player",
+        "p",
+        stdin="I CONSENT\n",
+    )
+    assert result.returncode == 2 and "interactive" in result.stderr
+    assert not list(tmp_path.iterdir())
+    run = cli("run", "--character", "characters/oracle", "--camera", "off", stdin="hi\n/quit\n")
+    assert run.returncode == 0 and "Оракул" in run.stdout
+
+
+def test_camera_model_missing_preserves_text(tmp_path):
+    result = cli(
+        "run",
+        "--character",
+        "characters/oracle",
+        "--camera",
+        "on",
+        "--vision-models",
+        tmp_path,
+        stdin="Привет\n/quit\n",
+    )
+    assert result.returncode == 0 and "Оракул" in result.stdout
+    assert "Camera unavailable" in result.stderr
+
+
+def test_check_in_cannot_authorize_a_shared_microphone(tmp_path):
+    result = cli(
+        "run",
+        "--character",
+        "characters/oracle",
+        "--db",
+        tmp_path / "demo.sqlite",
+        "--player",
+        "guest",
+        "--check-in",
+        "--input",
+        "voice",
+    )
+    assert result.returncode == 2 and "verified text" in result.stderr
+
+
+def test_organizer_ends_enrollment_without_erasing_fiction(tmp_path):
+    db = tmp_path / "demo.sqlite"
+    args = ["--session", "g", "--db", db]
+    assert (
+        cli(
+            "run",
+            "--character",
+            "characters/oracle",
+            *args,
+            "--player",
+            "a",
+            stdin="/remember moonstone\n/quit\n",
+        ).returncode
+        == 0
+    )
+    end = cli("identity", "end", *args)
+    assert end.returncode == 0 and "ended" in end.stderr
+    assert "moonstone" in cli("session", "export", *args).stdout
+    revoke = cli("identity", "revoke", *args, "--player", "a")
+    assert revoke.returncode == 0 and "moonstone" not in cli("session", "export", *args).stdout

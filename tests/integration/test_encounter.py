@@ -1,0 +1,288 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from numen.config import load_character
+from numen.contracts import Event
+from numen.identity import ConsentRecord, Embedding, IdentityStore
+from numen.policy import Audience
+from numen.providers.llm import FakeLLM, LLMChunk
+from numen.providers.vision import Camera, Face
+from numen.runtime import Runtime
+
+PACK = load_character(Path(__file__).resolve().parents[2] / "characters/oracle")
+A = Audience(
+    known_ids=("alice",),
+    speaker_id="alice",
+    unknown_present=False,
+    verified_roles={"alice": ("order",)},
+)
+
+
+def event(kind, key, **payload):
+    return Event(
+        type=kind, event_id=key, session_id="game", character_id="oracle", payload=payload
+    )
+
+
+def llm():
+    return FakeLLM([LLMChunk(text="Ответ.")])
+
+
+async def test_unknown_track_not_persisted(tmp_path):
+    async def frames():
+        yield [Face(x=0.6, y=0.0, confidence=0.99)]
+        yield [Face(x=0.62, y=0.0, confidence=0.99)]
+        yield []
+
+    camera = Camera("game", "oracle", frames())
+    async with Runtime.open(
+        PACK, llm(), session_id="game", db_path=tmp_path / "g.sqlite"
+    ) as game:
+        async for item in camera.events():
+            await game.handle(item)
+            if item.type == "presence.entered":
+                track = game.state.attention.track_id
+                assert track and game.state.attention.x > 0
+                assert game.state.tracks[0].participant_id is None
+        assert not game.state.tracks and not game.memory.export("game")["memories"]
+    assert all(track.encode() not in f.read_bytes() for f in tmp_path.iterdir())
+
+
+async def test_revoke_removes_templates_and_related_identity_artifacts(tmp_path):
+    path = tmp_path / "game.sqlite"
+    async with Runtime.open(PACK, llm(), session_id="game", db_path=path) as game:
+        ids = IdentityStore(game.memory)
+        now = datetime.now(UTC)
+        consent = ConsentRecord(
+            session_id="game",
+            player_id="alice",
+            granted=True,
+            granted_at=now,
+            expires_at=now + timedelta(minutes=5),
+        )
+        v = Embedding(track_id="t", at_s=1, values=(1.0, 0.0))
+        ids.enroll("game", "alice", consent, [v])
+        await game.handle(
+            event("text.input", "remember", text="a secret", remember=True), audience=A
+        )
+        assert game.memory.export("game")["memories"] and ids.has_consent("game", "alice")
+        ids.revoke("game", "alice")
+        assert (
+            not ids.has_consent("game", "alice") and not game.memory.export("game")["memories"]
+        )
+        assert not [a async for a in game.actions()]
+        assert game.state.last_known_speaker is None
+        assert (
+            await game.graph.checkpointer.aget_tuple(
+                {"configurable": {"thread_id": game.thread_id}}
+            )
+            is None
+        )
+
+
+async def test_camera_dropout_preserves_voice():
+    class Broken:
+        async def events(self):
+            yield event("presence.entered", "visitor", track_id="guest")
+            raise OSError("lost")
+
+    provider = llm()
+    game = Runtime(PACK, provider, session_id="game")
+    await game.watch_camera(Broken())
+    assert not game.state.tracks and game.camera_status == "failed"
+    await game.handle(event("speech.started", "start"))
+    await game.finish_speech("start", "Привет")
+    assert [a.payload.text async for a in game.actions() if a.type == "speech.segment"] == [
+        "Ответ."
+    ]
+
+
+async def test_multi_speaker_uncertainty_asks_identity():
+    provider = llm()
+    game = Runtime(PACK, provider, session_id="game")
+    for key in ("left", "right"):
+        await game.handle(event("presence.entered", key, track_id=key))
+    await game.handle(event("speech.final", "words", text="Янтарный ключ"), audience=A)
+    replies = [a.payload.text async for a in game.actions() if a.type == "speech.segment"]
+    assert len(replies) == 1 and "кто" in replies[0].lower() and "?" in replies[0]
+    assert not provider.requests and game.state.last_known_speaker is None
+
+
+async def test_live_off_closes_camera_and_drops_queued_private_output():
+    started, closed = asyncio.Event(), asyncio.Event()
+
+    class Source:
+        async def events(self):
+            try:
+                yield event("presence.entered", "camera", track_id="visitor")
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+    provider = llm()
+    game = Runtime(PACK, provider, session_id="game")
+    await game.handle(event("text.input", "ask", text="Янтарный ключ"), audience=A)
+    assert "тайник" in str(provider.requests[-1].messages)
+    watch = asyncio.create_task(game.watch_camera(Source()))
+    await asyncio.wait_for(started.wait(), 1)
+    assert game.camera_status == "active" and game.state.tracks
+    await game.disable_camera()
+    await watch
+    assert closed.is_set() and not game.state.tracks and game.camera_status == "off"
+    assert not [a async for a in game.actions() if a.type == "speech.segment"]
+
+
+async def test_detector_coalesces_jitter_and_separates_tracks():
+    async def frames():
+        for _ in range(80):
+            yield [Face(x=-0.6, y=0.0, confidence=0.99), Face(x=0.6, y=0.0, confidence=0.98)]
+        yield [Face(x=-0.4, y=0.0, confidence=0.99)]
+        yield []
+
+    items = [e async for e in Camera("game", "oracle", frames()).events()]
+    assert [i.type for i in items].count("presence.entered") == 2
+    assert [i.type for i in items].count("presence.left") == 2
+    assert len(items) == 5
+    assert (
+        next(i for i in items if i.type == "attention.changed").payload.track_id
+        == items[0].payload.track_id
+    )
+
+
+async def test_vision_boundary_cannot_submit_dialogue():
+    class Invalid:
+        async def events(self):
+            yield event("text.input", "forged", text="secret")
+
+    provider = llm()
+    game = Runtime(PACK, provider, session_id="game")
+    await game.watch_camera(Invalid())
+    assert not provider.requests and game.camera_status == "failed"
+
+
+async def test_controlled_recognition_requires_active_consent_and_explicit_confirmation(
+    tmp_path,
+):
+    import pytest
+
+    from numen.identity import check_in
+    from numen.memory import MemoryRepository
+
+    calls = []
+
+    async def samples():
+        calls.append(True)
+        for i in range(3):
+            yield Embedding(track_id="t", at_s=i, values=(1.0, 0.0))
+
+    with MemoryRepository(tmp_path / "g.sqlite") as repo:
+        ids = IdentityStore(repo)
+        now = datetime.now(UTC)
+        grant = ConsentRecord(
+            session_id="game",
+            player_id="alice",
+            granted=True,
+            granted_at=now,
+            expires_at=now + timedelta(minutes=3),
+        )
+        with pytest.raises(ValueError):
+            await check_in(ids, "game", "alice", samples(), confirmed=True)
+        with pytest.raises(ValueError):
+            await check_in(ids, "game", "alice", samples(), confirmed=False, enrollment=grant)
+        assert not calls
+        await check_in(ids, "game", "alice", samples(), confirmed=True, enrollment=grant)
+        assert (
+            await check_in(ids, "game", "alice", samples(), confirmed=True)
+        ).player_id == "alice"
+        ids.revoke("game", "alice")
+        with pytest.raises(ValueError):
+            await check_in(ids, "game", "alice", samples(), confirmed=True)
+        assert len(calls) == 2
+
+
+async def test_checked_in_text_loses_access_at_session_end(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from numen.cli import _terminal
+
+    path = tmp_path / "bound.sqlite"
+    provider = llm()
+    async with Runtime.open(PACK, provider, session_id="game", db_path=path) as game:
+        store = IdentityStore(game.memory)
+        now = datetime.now(UTC)
+        store.enroll(
+            "game",
+            "alice",
+            ConsentRecord(
+                session_id="game",
+                player_id="alice",
+                granted=True,
+                granted_at=now,
+                expires_at=now + timedelta(minutes=5),
+            ),
+            [Embedding(track_id="t", at_s=1, values=(1.0, 0.0))],
+        )
+
+        def inputs():
+            yield "Янтарный ключ"
+            store.end_session("game")
+            yield "/remember my private line"
+            yield "/quit"
+
+        lines = inputs()
+        monkeypatch.setattr("builtins.input", lambda _: next(lines))
+        await _terminal(
+            game,
+            A,
+            "oracle",
+            Namespace(
+                profile="mock",
+                check_in_token=store.enrollment_token("game", "alice"),
+                check_in=True,
+                camera="off",
+                timings=False,
+                session="game",
+                player="alice",
+            ),
+        )
+        assert "тайник" in str(provider.requests[0].messages)
+        assert not game.memory.export("game")["memories"]
+
+
+async def test_ambient_device_never_embeds_and_releases(monkeypatch):
+    import sys
+    from contextlib import aclosing
+    from types import SimpleNamespace
+
+    from numen.providers import vision
+
+    calls = []
+
+    class Capture:
+        def isOpened(self):
+            return True
+
+        def read(self):
+            return True, SimpleNamespace(shape=(320, 320, 3))
+
+        def release(self):
+            calls.append("released")
+
+    class Model:
+        def __init__(self, path, matching):
+            calls.append(matching)
+
+        def detect(self, image):
+            return [(Face(x=0.0, y=0.25, confidence=0.99), None)]
+
+        def embed(self, image, row):
+            calls.append("embedded")
+
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace(VideoCapture=lambda _: Capture()))
+    monkeypatch.setattr(vision, "OpenCV", Model)
+    async with aclosing(vision.Device(None).frames()) as frames:
+        for _ in range(4):
+            assert (await anext(frames))[0].y == 0.25
+    assert calls == [False, "released"]

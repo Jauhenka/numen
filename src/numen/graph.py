@@ -11,9 +11,10 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime as GraphRuntime
 
 from .config import CharacterDefinition
-from .contracts import TextInput
+from .contracts import SpeechSegment, TextInput
 from .knowledge import KnowledgeIndex
 from .memory import MemoryRepository, MemoryScope
+from .policy import Policy
 from .providers.llm import LLMProvider, LLMRequest, Message
 from .state import TurnContext, TurnState, advance, should_initiate
 
@@ -147,6 +148,20 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
         return {"generate_reply": can_speak and (state["addressed"] or context.proactive)}
 
     async def generate(state: TurnState, context: TurnContext) -> TurnState:
+        if context.event.type == "speech.final" and Policy.needs_clarification(
+            context.audience, len(context.character.tracks)
+        ):
+            # A fixed clarification needs neither retrieval nor a model call.
+            context.buffered = context.valid = True
+            context.reply.buffer = [
+                SpeechSegment(
+                    voice_id=definition.presentation.voice_id,
+                    text="Кто из вас говорит?"
+                    if definition.language == "ru"
+                    else "Who is speaking?",
+                )
+            ]
+            return {}
         request = LLMRequest(
             character_id=definition.id,
             run_id=state["character"]["run_id"],

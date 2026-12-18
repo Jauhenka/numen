@@ -1,6 +1,45 @@
 # Numen project state
 
-**Task 5 · Voice and interruption** is the current slice on `numen-task-5`. Task 6 has not started. See [Speak with a character](README.md#speak-with-a-character) for setup, offline demo commands, options and provider contracts. The existing Local LLM Qwen 35B GGUF is reused in place. No Qwen weights were downloaded.
+**Task 6 · Consent-scoped vision and social identity** on `numen-task-6`. Task 7 has not started. See the [camera and identity guide](docs/vision.md) for setup, demo, commands, privacy and measurement protocol.
+
+## Implemented through Task 6
+
+- The existing LangGraph workflow now receives anonymous arrivals, meaningful gaze changes and departures. It asks who spoke in Russian or English on ambiguous multi-person speech before retrieving lore or memory. A face never selects a speaker. The [camera adapter](src/numen/providers/vision.py) keeps capture and OpenCV inference on a worker thread and passes only semantic changes to the writer. Disable or lose the camera and voice and text remain available. Ambient tracking is optional, public and separate from recognition.
+- [IdentityStore](src/numen/identity.py) supports scoped enrollment, expiry, threshold, margin, ordered same-track votes, revocation and end of game. Consent is checked before starting a solo ceremony and during sampling. Default play requires no camera or identity database. The organizer can still verify pseudonyms manually. Optional `run --check-in` additionally requires a successful comparison and rechecks the enrollment token before each verified text input. No face-based speaker or faction inference.
+- Templates live in a separate owner-only SQLite file. Subject deletion also clears tagged records and relationships across characters and all session checkpoints. Reset clears enrollments. Expiry and `identity end` remove templates while preserving fictional game history. No images, templates or track geometry enter graph checkpoints or exports. Existing Task 1–5 functionality remains available.
+- The optional `vision` extra pins opencv-python-headless 4.14.0.94. A single latest frame of detections bounds capture backlog. The runtime verifies the [model hashes](docs/vision-checksums.txt) before loading YuNet for detection or SFace for check-in. No model weights in Git. [Sources and license notices](docs/vision.md#provision-the-optional-cpu-models).
+
+## Decisions and limitations
+
+1. Ordinary camera use never compares faces. Use an attended, controlled single-person check-in with active consent and independent organizer verification. Timed consent defaults to two hours, with explicit `identity end` at game end. A CLI process exiting is not the end of a game. Expired templates are purged on identity-store access. Files rely on local permissions without encryption. Use a private directory, one trusted writer and no synced copies. Follow the guide for withdrawal and deletion limits.
+2. Initial gates require three stable detections, 0.5 s sample spacing, cosine similarity at least 0.55, margin at least 0.10 and two same-track votes 0.25–2 s apart. No calibration or liveness protection. Missed faces, crossings, low light, glare, masks, motion, similar faces and spoofing can cause errors. Fallback is manual. Geometry tracks never authorize disclosure. An outstanding native operation can finish after disable. The 20 Hz capture setting is a target.
+3. No approval for physical camera use was available during these checks. Live detection, recognition errors, lighting calibration, camera release timing, capture FPS, simultaneous Qwen/voice/vision performance and field validation remain pending. No new language model downloads or paid API use.
+
+## Task 6 verification
+
+Development Mac, M1 Max 64 GiB, Python 3.12.14. Baseline `4d1c5f8` passed 180 tests with 9 opt-in skips and clean Ruff checks.
+
+| Command or exercise | Observed result |
+| --- | --- |
+| `pytest -q tests/unit/test_identity.py tests/integration/test_encounter.py` | Red on missing identity, then missing vision. Four remaining failures included missing watcher and an ordinary reply instead of clarification. Final 33 passed including all seven named cases. |
+| `pytest -q tests/integration/test_cli.py` | Missing command and flags initially failed. A short session also exposed a startup status race. The new controls and missing-model fallback pass in the suite. |
+| `.tools/bin/uv sync --offline --cache-dir .uv-cache --extra test --extra audio --extra vision` and `.tools/bin/uv pip check --offline --cache-dir .uv-cache` | Populated cache installed the vision wheel. 56 packages compatible. |
+| `pytest -q && ruff check . && ruff format --check src tests` | 217 passed, 12 opt-in skips. Lint and formatting clean. |
+| `(cd .tools/vision && shasum -a 256 -c ../../docs/vision-checksums.txt)` | Both downloaded ONNX files matched their upstream Git LFS SHA-256 values. |
+| `NUMEN_TEST_VISION=1 pytest -q tests/hardware/test_camera.py` | One model-only pass, two device skips. YuNet found no faces on a blank input. SFace returned 128 finite features from a synthetic crop. This checks CPU execution only. |
+
+Additional red-to-green tests caught check-in access after game end, out-of-order votes and a permissions change on an open sidecar. Manual synthetic walkthrough used `numen.cli.main`, a temporary SQLite database, simulated terminal consent and a fake sample source. Enrollment, separate verification, a returning checked-in player saving a moonstone claim, revocation and refusal of the next check all passed. No physical capture.
+
+## Continue development
+
+1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and [implementation plan](2026-12-18-numen-implementation-plan.en.md). Sync the locked test environment, activate `.venv` and run the full deterministic suite and Ruff. Add `--extra audio --extra vision` to retain installed local devices. Keep physical checks opt-in.
+2. Start Task 7 only when requested. Write the presentation tests first. Preserve consent separation, public anonymous voice, cancellable delivery, ephemeral geometry and character independence. Keep the existing local model assets outside Git.
+3. Task 8 covers organizer controls and game actions. Task 9 covers evaluation, licensing and field validation. Update this file and commit each verified slice.
+
+## Historical Task 5 record
+
+
+**Task 5 · Voice and interruption** on `numen-task-5`. See [Speak with a character](README.md#speak-with-a-character) for setup, offline demo commands, options and provider contracts. The existing Local LLM Qwen 35B GGUF is reused in place. No Qwen weights were downloaded.
 
 ## Implemented through Task 5
 

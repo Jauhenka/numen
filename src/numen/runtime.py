@@ -3,7 +3,7 @@
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
@@ -32,6 +32,7 @@ from .memory import MemoryRecord, MemoryRepository, MemoryScope
 from .output import OutputCoordinator, ReplyStream
 from .policy import Audience, Policy
 from .providers.llm import LLMProvider
+from .providers.vision import VisionProvider
 from .reflection import ReflectionProposal, consolidate
 from .state import CharacterState, Disposition, TurnContext
 from .telemetry import TurnTimings
@@ -180,6 +181,73 @@ class Runtime:
         self._auto_reflect = auto_reflect
         self.pending_reflection: ReflectionProposal | None = None
         self._worker: asyncio.Task | None = None
+        self.camera_status = "off"
+        self._camera_reader: asyncio.Task | None = None
+        self._camera_done = asyncio.Event()
+
+    async def disable_camera(self) -> None:
+        """Stop accepting observations before waiting for cognitive cleanup."""
+        if self._camera_reader is not None:
+            self.camera_status = "off"
+            self._camera_reader.cancel()
+            await self._camera_done.wait()
+
+    async def watch_camera(self, provider: VisionProvider) -> None:
+        """Consume semantic changes only. Provider failure leaves speech available."""
+        if self._camera_reader is not None:
+            raise RuntimeError("camera already active")
+        tracks: set[str] = set()
+
+        async def read():
+            async with aclosing(provider.events()) as source:
+                async for event in source:
+                    if self.camera_status != "active":
+                        return
+                    if event.type not in {
+                        "presence.entered",
+                        "presence.left",
+                        "attention.changed",
+                    }:
+                        raise ValueError("unexpected vision event")
+                    key = event.payload.track_id
+                    if event.type == "presence.entered":
+                        if len(tracks) >= 32 or event.payload.participant_id:
+                            raise ValueError("expected anonymous presence")
+                        tracks.add(key)
+                    elif key not in tracks:
+                        raise ValueError("unknown camera track")
+                    await self.handle(event)
+                    if event.type == "presence.left":
+                        tracks.discard(key)
+
+        self._camera_done.clear()
+        self.camera_status = "active"
+        await self.interrupt("camera enabled")
+        self._camera_reader = asyncio.create_task(read())
+        try:
+            await self._camera_reader
+            self.camera_status = "off"
+        except asyncio.CancelledError:
+            self.camera_status = "off"
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception:  # noqa: BLE001 - camera diagnostics can contain private data
+            self.camera_status = "failed"
+        finally:
+            try:
+                for key in tracks:
+                    await self.handle(
+                        Event(
+                            session_id=self.scope.session_id,
+                            character_id=self.scope.character_id,
+                            event_id=str(uuid4()),
+                            type="presence.left",
+                            payload={"track_id": key},
+                        )
+                    )
+            finally:
+                self._camera_reader = None
+                self._camera_done.set()
 
     def _restore(self) -> CharacterState:
         latest = self.memory.latest(self.scope) if self.memory else None

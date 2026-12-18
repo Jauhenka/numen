@@ -17,6 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+vision = ["opencv-python-headless==4.14.0.94"]
 test = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.12,<1"]
 audio = [
     "numpy>=2,<3",

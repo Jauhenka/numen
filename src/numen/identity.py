@@ -1,0 +1,215 @@
+"""Protected, game-local enrollment. Only a consented check-in may submit probes."""
+
+import asyncio
+import json
+import math
+from contextlib import aclosing
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import AwareDatetime, Field, StrictBool, field_validator
+
+from .contracts import Identifier, Record, SchemaVersion
+from .memory import MemoryRepository
+
+
+class ConsentRecord(Record):
+    schema_version: SchemaVersion = 1
+    session_id: Identifier
+    player_id: Identifier
+    purpose: Literal["game.face_check_in"] = "game.face_check_in"
+    granted: StrictBool
+    granted_at: AwareDatetime
+    expires_at: AwareDatetime
+
+    def require(self, session: str, player: str, now):
+        if not (
+            self.granted
+            and self.session_id == session
+            and self.player_id == player
+            and self.granted_at <= now < self.expires_at
+        ):
+            raise ValueError("active game and player consent required")
+
+
+class Embedding(Record):
+    """Media-local object. Never use as a graph, logging or wire payload."""
+
+    track_id: Identifier
+    at_s: float = Field(ge=0)
+    values: tuple[float, ...] = Field(min_length=2, max_length=2048, repr=False, exclude=True)
+
+    @field_validator("values")
+    @classmethod
+    def normalize(cls, values):
+        norm = math.hypot(*values)
+        if not norm or not math.isfinite(norm):
+            raise ValueError("invalid sample")
+        return tuple(x / norm for x in values)
+
+
+class IdentityMatch(Record):
+    schema_version: SchemaVersion = 1
+    status: Literal["unknown", "ambiguous", "matched"] = "unknown"
+    player_id: Identifier | None = None
+
+
+class Matcher:
+    """One controlled check-in at a time. Retain one opaque vote, never a probe."""
+
+    def __init__(self, threshold: float = 0.55, margin: float = 0.1):
+        if not (0 < threshold <= 1 and 0 < margin <= 1):
+            raise ValueError("invalid match limits")
+        self.threshold, self.margin = threshold, margin
+        self.reset()
+
+    def reset(self):
+        self.previous = None
+        self.last_time = None
+
+    def compare(self, session, embedding, rows) -> IdentityMatch:
+        previous, self.previous = self.previous, None
+        stream = (session, embedding.track_id)
+        if (
+            self.last_time
+            and self.last_time[0] == stream
+            and embedding.at_s <= self.last_time[1]
+        ):
+            return IdentityMatch()
+        self.last_time = (stream, embedding.at_s)
+        probe = embedding.values
+        scores = []
+        for player, token, templates in rows:
+            score = max(
+                (math.sumprod(probe, v) for v in templates if len(v) == len(probe)), default=-1
+            )
+            scores.append((score, player, token))
+        scores.sort(reverse=True)
+        if not scores or scores[0][0] < self.threshold:
+            return IdentityMatch()
+        score, player, token = scores[0]
+        if len(scores) > 1 and score - scores[1][0] < self.margin:
+            return IdentityMatch(status="ambiguous")
+        key = (session, embedding.track_id, token)
+        self.previous = (key, embedding.at_s)
+        if previous and previous[0] == key and 0.25 <= embedding.at_s - previous[1] <= 2:
+            return IdentityMatch(status="matched", player_id=player)
+        return IdentityMatch()
+
+
+class IdentityStore:
+    def __init__(self, repository: MemoryRepository, *, matcher: Matcher | None = None):
+        self.repository = repository
+        self.path = repository.identity_path
+        self.matcher = matcher or Matcher()
+        self.purge_expired()
+
+    @property
+    def db(self):
+        return self.repository.identity_db()
+
+    def purge_expired(self):
+        now = self.repository.clock().timestamp()
+        self.db.execute("DELETE FROM identity.enrollments WHERE expires<=?", (now,))
+        return now
+
+    def has_consent(self, session_id: str, player_id: str) -> bool:
+        return self.enrollment_token(session_id, player_id) is not None
+
+    def enrollment_token(self, session_id: str, player_id: str) -> str | None:
+        now = self.purge_expired()
+        row = self.db.execute(
+            "SELECT token FROM identity.enrollments WHERE session=? AND player=? AND granted<=? AND expires>?",
+            (session_id, player_id, now, now),
+        ).fetchone()
+        return row[0] if row else None
+
+    def enroll(
+        self,
+        session_id: str,
+        player_id: str,
+        consent: ConsentRecord,
+        templates: list[Embedding],
+    ) -> None:
+        if not isinstance(consent, ConsentRecord):
+            raise TypeError("consent required")
+        consent.require(session_id, player_id, self.repository.clock())
+        if (
+            not 1 <= len(templates) <= 8
+            or len({(t.track_id, len(t.values)) for t in templates}) != 1
+        ):
+            raise ValueError("expected samples from one check-in")
+        self.db.execute(
+            "INSERT OR REPLACE INTO identity.enrollments VALUES (?,?,?,?,?,?)",
+            (
+                session_id,
+                player_id,
+                str(uuid4()),
+                consent.granted_at.timestamp(),
+                consent.expires_at.timestamp(),
+                json.dumps([t.values for t in templates]).encode(),
+            ),
+        )
+        self.matcher.reset()
+
+    def recognize(self, session_id: str, embedding: Embedding) -> IdentityMatch:
+        now = self.purge_expired()
+        rows = self.db.execute(
+            "SELECT player,token,templates FROM identity.enrollments WHERE session=? AND granted<=? AND expires>?",
+            (session_id, now, now),
+        )
+        return self.matcher.compare(
+            session_id, embedding, ((p, k, json.loads(blob)) for p, k, blob in rows)
+        )
+
+    def revoke(self, session_id: str, player_id: str) -> None:
+        self.matcher.reset()
+        self.repository.delete_subject(session_id, player_id)
+
+    def end_session(self, session_id: str) -> None:
+        self.matcher.reset()
+        self.db.execute("DELETE FROM identity.enrollments WHERE session=?", (session_id,))
+
+
+async def check_in(
+    store: IdentityStore,
+    session: str,
+    player: str,
+    samples,
+    *,
+    confirmed: bool,
+    enrollment: ConsentRecord | None = None,
+) -> IdentityMatch:
+    """One attended ceremony. Never report another player's ID to the claimant."""
+
+    def require_consent():
+        if confirmed is not True:
+            raise ValueError("explicit confirmation required")
+        if enrollment is not None:
+            enrollment.require(session, player, store.repository.clock())
+        elif not store.has_consent(session, player):
+            raise ValueError("no active enrollment")
+
+    require_consent()
+    templates = []
+    store.matcher.reset()
+    try:
+        async with asyncio.timeout(15), aclosing(samples):
+            async for sample in samples:
+                require_consent()
+                if enrollment is not None:
+                    templates.append(sample)
+                    if len(templates) == 3:
+                        store.enroll(session, player, enrollment, templates)
+                        return IdentityMatch()
+                else:
+                    match = store.recognize(session, sample)
+                    if match.player_id is not None:
+                        return match if match.player_id == player else IdentityMatch()
+                    if match.status == "ambiguous":
+                        return match
+    finally:
+        store.matcher.reset()
+    if enrollment is not None:
+        raise ValueError("incomplete enrollment")
+    return IdentityMatch()
