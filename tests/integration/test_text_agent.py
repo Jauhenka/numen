@@ -242,3 +242,17 @@ def test_pack_rejects_unsafe_or_malformed_fields(tmp_path, key, value):
     (tmp_path / "pack.yaml").write_text(yaml.safe_dump(data))
     with pytest.raises(ValueError, match=key):
         load_character(tmp_path)
+
+
+@pytest.mark.parametrize("coordinate", ["valence", "arousal", "dominance"])
+def test_affect_requires_numbers_and_accepts_integer_endpoints(tmp_path, coordinate):
+    data = yaml.safe_load((PACKS / "oracle/pack.yaml").read_text())
+    manifest = tmp_path / "pack.yaml"
+    affect = data["behavior"]["starting_affect"]
+    affect[coordinate] = 1
+    manifest.write_text(yaml.safe_dump(data))
+    assert getattr(load_character(tmp_path).behavior.starting_affect, coordinate) == 1
+    affect[coordinate] = True
+    manifest.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match=coordinate):
+        load_character(tmp_path)

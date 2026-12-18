@@ -34,14 +34,31 @@ The network-restricted first download failed DNS resolution. Provisioning with p
 
 | Command | Observed result |
 | --- | --- |
-| `pytest -q tests/integration/test_text_agent.py` | Initially stopped at missing numen.config before implementation. Final run passed 31 cases including all five required scenarios. |
-| `pytest -q tests/integration/test_cli.py` | Six failures before the CLI existed, then six passes. |
+| `pytest -q tests/integration/test_text_agent.py` | Initially stopped at missing numen.config before implementation. Final run passed 34 cases including all five required scenarios. |
+| `pytest -q tests/integration/test_cli.py` | Six failures before the CLI existed, then six passes and a seventh after review. |
 | `pytest -q tests/integration/test_text_agent.py -k malformed --tb=short` | Three failures reproduced unsafe pack strings and a boolean schema version. All pass after validation changes. |
-| `pytest -q && ruff check .` | 37 passed. Lint clean after making subprocess return-code handling explicit. |
-| `ruff format --check .` | Passed. |
+| `pytest -q && ruff check .` | 41 passed after review. Lint clean after making subprocess return-code handling explicit. |
+| `pytest -q -k 'diagnostics or affect_requires' --tb=short` | Four review regressions failed, then passed after escaping CLI diagnostics and rejecting booleans in all three affect fields. |
+| `ruff format --check src tests` | Passed. |
 | `numen validate-character characters/oracle` and `numen validate-character characters/radio_operator` | Both returned the expected ID and exited successfully. |
 | `numen run --character characters/oracle --profile mock --input text` | Two interactive Russian inputs produced the oracle opening and oath question. /quit exited successfully. |
 | `numen run --character characters/radio_operator --profile mock --input text` | Two interactive inputs produced the lighthouse call and course request. /quit exited successfully. Piped input also ended cleanly at EOF. |
+
+### Clean installation from cache
+
+The archived feature commit `a8624b5` installed into an empty directory using only cached packages. All 37 tests passed, Ruff found no lint issues and the radio operator printed its opening line. To repeat from the provisioned checkout with the same Python variable, start outside any activated environment.
+
+```sh
+CHECK=$(mktemp -d "$TMPDIR/numen-check.XXXXXX")
+git archive HEAD | tar -x -C "$CHECK"
+UV="$PWD/.tools/bin/uv"
+export UV_CACHE_DIR="$PWD/.uv-cache"
+cd "$CHECK"
+"$UV" sync --offline --locked --extra test --python "$PYTHON"
+source .venv/bin/activate
+pytest -q && ruff check .
+printf 'Алло\n' | numen run --character characters/radio_operator --profile mock --input text
+```
 
 The automated offline test blocks socket connect and DNS during a mock turn with tracing requested in the environment. This covers the tested path only. No system-wide traffic audit or disconnected hardware run was performed.
 

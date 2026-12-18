@@ -65,7 +65,8 @@ def main() -> int:
         else:
             asyncio.run(_run(character))
     except (OSError, ValueError) as exc:
-        print(f"numen: {exc}", file=sys.stderr)
+        # Validators may quote untrusted YAML keys, including terminal escapes.
+        print(f"numen: {str(exc)!r}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print()

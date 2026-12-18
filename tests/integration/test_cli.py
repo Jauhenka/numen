@@ -71,3 +71,13 @@ def test_invalid_behavior(tmp_path, field, value, reason):
     assert result.returncode != 0
     assert reason in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_pack_diagnostics_escape_terminal_controls(tmp_path):
+    data = yaml.safe_load((ROOT / "characters/oracle/pack.yaml").read_text())
+    data["bad\x1b[2Jkey"] = "untrusted"
+    (tmp_path / "pack.yaml").write_text(yaml.safe_dump(data))
+    result = cli("validate-character", tmp_path)
+    assert result.returncode == 2
+    assert "bad" in result.stderr
+    assert "\x1b" not in result.stderr

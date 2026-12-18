@@ -30,9 +30,9 @@ class Persona(Record):
 
 
 class StartingAffect(Record):
-    valence: float = Field(ge=-1, le=1)
-    arousal: float = Field(ge=0, le=1)
-    dominance: float = Field(ge=0, le=1)
+    valence: float = Field(strict=True, ge=-1, le=1)
+    arousal: float = Field(strict=True, ge=0, le=1)
+    dominance: float = Field(strict=True, ge=0, le=1)
 
 
 class Behavior(Record):
