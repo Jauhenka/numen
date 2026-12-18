@@ -41,6 +41,8 @@ The [seven-event fixture](examples/encounter.jsonl) runs without devices, a mode
 
 Each JSON output row contains the event type, simulated time, state revision, affect, expression, attention target, proposal count and drained action types. These are semantic actions. The demo plays no audio. Pass `--db PATH --session ID` to retain the promise and disposition. Use a fresh session for each replay because input IDs are stable and duplicates are ignored.
 
+Losing a speaking track or its confidence keeps the pending transcript public-only. Reusing a track ID without a matching verified identity clears the old binding.
+
 Replay files are trusted game fixtures. Each line supplies `at_s` (nondecreasing seconds from 0 through 86400), `event_id`, `type`, `payload` and an optional trusted `audience`. The fixture clock starts at midnight UTC on 2026-12-18. Missing audience data means unknown. Keep real player data out of fixtures.
 
 | Input | Payload and behavior |

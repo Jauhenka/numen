@@ -256,7 +256,7 @@ class Runtime:
                 if len(self._outbox) == self._outbox.maxlen:
                     raise BufferError("drain Runtime.actions() before sending another event")
 
-                audience = self.state.effective_audience(audience)
+                audience = self.state.effective_audience(audience, event)
                 recent = tuple(self._recent) if not audience.unknown_present else ()
                 context = TurnContext(event, audience, self.state, self.clock(), recent)
                 if event.type == "tick" and version != (

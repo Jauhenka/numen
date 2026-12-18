@@ -5,7 +5,7 @@
 ## Implemented through Task 3
 
 - The existing graph now advances bounded valence, arousal and dominance on semantic inputs. The pack baseline stays fixed. Mood changes slowly and short reactions settle toward it. The prompt includes simulated affect. Independent semantic `expression.set` and `attention.look_at` proposals carry intensity and normalized gaze without any device dependency.
-- [Attention](src/numen/state.py) prioritizes the current speaking track, then confidence, the previous target and horizontal proximity to center. It moves halfway toward the target per update with a small deadband. Tracks below 0.6 confidence are ineligible. A track can narrow access, never grant a player identity. Unknown presence cannot overwrite the last known speaker. No live tracks, speaker IDs or coordinates enter LangGraph checkpoints.
+- [Attention](src/numen/state.py) prioritizes the current speaking track, then confidence, the previous target and horizontal proximity to center. It moves halfway toward the target per update with a small deadband. Tracks below 0.6 confidence are ineligible. A track can narrow access, never grant a player identity. Anonymous or conflicting re-entry drops a prior binding. Once a speaking track becomes uncertain, its final transcript is public-only and cannot be attributed or saved as a private claim. Unknown presence cannot overwrite the last known speaker. No live tracks, speaker IDs or coordinates enter LangGraph checkpoints.
 - A configurable stable arrival can trigger one brief greeting in an occupied encounter. Both packs use a two-second delay and 60-second cooldown. The oracle opts in, the radio operator opts out. Direct engagement suppresses another greeting. No proactive output during speech, pause, empty occupancy or cooldown. One replaceable provider call per speaking turn. Greeting context excludes personal data. Pending replies are invalidated on audience or interruption changes. Cooperative in-flight greetings yield to speech.
 - [Reflection](src/numen/reflection.py) consolidates explicit game observations into private relationship snapshots with the original event ID. Kept promises add 0.1 trust and 0.05 respect. Broken promises subtract 0.2 trust and 0.1 respect. Trust clamps to [−1, 1] and respect to [0, 1]. Dialogue, including a remembered promise, cannot certify an outcome. No model is called for consolidation.
 - The [CLI replay](examples/encounter.jsonl) simulates a complete encounter. The text CLI, scoped memories, receipt deduplication, session management and two replaceable packs from earlier slices remain available.
@@ -24,11 +24,15 @@ Local macOS ARM64 with CPython 3.12.14 and LangGraph 1.3.5. No new dependencies,
 
 | Command | Observed result |
 | --- | --- |
-| `pytest -q tests/unit/test_affect.py tests/integration/test_proactivity.py` | Initially missing Affect and should_initiate. Then four unit passes and 12 integration failures before runtime wiring. Final 29 passes including all seven named scenarios. |
+| `pytest -q tests/unit/test_affect.py tests/integration/test_proactivity.py` | Initially missing Affect and should_initiate. Then four unit passes and 12 integration failures before runtime wiring. Final 34 passes including all seven named scenarios. |
 | `pytest -q tests/integration/test_cli.py -k semantic --tb=short` | Initially rejected the replay command. Passed after CLI implementation. |
-| `pytest -q && ruff check . && ruff format --check src tests` | 104 passed. Lint and formatting clean. |
+| `pytest -q && ruff check . && ruff format --check src tests` | 109 passed. Lint and formatting clean. |
 
 Additional red-to-green regressions covered a slow greeting blocking speech, an idle timer writing empty turns, stale queued output, mismatched and low-confidence tracks, overflow, invalid typed payloads and an uncertain relationship seeding a new snapshot. Fake clocks and synchronized scripted providers exercise behavior without timing claims.
+
+Separate review identified reused and disappearing tracks that could expose the previous player's context and a floating-point residual that kept idle ticks writing receipts. All five cases in `pytest -q tests/integration/test_proactivity.py -k 'ambiguous_final or settles_after' --tb=short` failed before the fixes and passed afterwards. Decay now snaps to its target below a difference of 0.0000001. At a simulated 60-second interval, the timer stopped writing empty turns before the 12,000-second fixture ended.
+
+An upgrade probe used `git archive ab3ac7f src characters` and the archived CLI with `PYTHONPATH` set to the archived source to save a private claim. The Task 3 runtime reopened that temporary database at revision 1, retrieved the claim in the verified player's request, and committed revision 2 and a disposition. This checks one local Task 2 database upgrade. It does not establish general migration compatibility.
 
 ### Manual replay
 

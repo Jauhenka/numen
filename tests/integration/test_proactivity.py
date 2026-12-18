@@ -487,3 +487,58 @@ def test_typed_arrival_cannot_disguise_itself_as_departure():
             type="presence.left",
             payload=arrival().payload,
         )
+
+
+@pytest.mark.parametrize("loss", ["reused", "departed", "rebound", "lost_confidence"])
+async def test_ambiguous_final_never_inherits_another_players_context(tmp_path, loss):
+    llm = model()
+    async with Runtime.open(
+        ORACLE, llm, session_id="game", db_path=tmp_path / "scene.sqlite"
+    ) as game:
+        await game.handle(arrival(participant_id="alice"), audience=A)
+        await game.handle(
+            event("private", "text.input", text="Only Alice knows 1234"), audience=A
+        )
+        if loss == "reused":
+            await game.handle(arrival("unbound", "t1"), audience=A)
+        elif loss == "lost_confidence":
+            await game.handle(event("start", "speech.started", track_id="t1"), audience=A)
+            await game.handle(
+                event("low", "attention.changed", track_id="t1", confidence=0.1), audience=A
+            )
+            await game.handle(
+                event("high", "attention.changed", track_id="t1", confidence=1), audience=A
+            )
+        else:
+            await game.handle(arrival("unknown", "u"), audience=A)
+            await game.handle(event("start", "speech.started", track_id="u"), audience=A)
+            await game.handle(event("lost", "presence.left", track_id="u"), audience=A)
+            if loss == "rebound":
+                await game.handle(arrival("again", "u", participant_id="alice"), audience=A)
+                await game.handle(event("old_gone", "presence.left", track_id="t1"), audience=A)
+        await game.handle(
+            event("words", "speech.final", text="Unknown claim", remember=True), audience=A
+        )
+        assert "Only Alice knows 1234" not in llm.requests[-1].model_dump_json()
+        assert not game.memory.export("game")["memories"]
+        assert game.state.last_known_speaker == "alice"
+
+
+async def test_idle_timer_settles_after_departure():
+    clock = Clock()
+    game = Runtime(ORACLE, model(), session_id="game", clock=clock)
+    await game.handle(arrival())
+    await game.handle(event("leave", "presence.left", track_id="t1"))
+    stop = asyncio.Event()
+
+    async def advance_clock(seconds):
+        clock.advance(seconds)
+        if clock() >= 12000:
+            stop.set()
+
+    await game.run_timer(stop, interval_s=60, sleep=advance_clock)
+    revision = game.state.revision
+    assert game.state.affect.model_dump() == pytest.approx(
+        game.state.baseline.model_dump(), abs=1e-5
+    )
+    assert revision < 200

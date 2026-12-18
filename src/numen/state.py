@@ -42,7 +42,11 @@ def update_affect(prior: Affect, cue: AffectCue, elapsed_s: float, baseline: Aff
     weight = math.exp(-elapsed_s / 30)
 
     def step(value, target, delta, lower=0):
-        return min(1, max(lower, target + (value - target) * weight + delta))
+        result = min(1, max(lower, target + (value - target) * weight + delta))
+        # Stop producing idle work once the remaining difference is imperceptible.
+        if not delta and elapsed_s > 0 and abs(result - target) < 1e-7:
+            return target
+        return result
 
     return Affect(
         valence=step(prior.valence, baseline.valence, cue.valence, -1),
@@ -75,6 +79,7 @@ class CharacterState(Record):
     last_known_speaker: Identifier | None = None
     speaking: bool = False
     speaking_track: Identifier | None = None
+    uncertain_utterance: bool = False
     paused: bool = False
     proactive: bool = False
     cooldown_s: float = 60
@@ -101,10 +106,11 @@ class CharacterState(Record):
             }
         )
 
-    def effective_audience(self, audience: Audience) -> Audience:
+    def effective_audience(self, audience: Audience, event: Event) -> Audience:
         """Tracking can narrow permissions. It cannot verify a claimed identity."""
         uncertain = (
             self.overflow
+            or (self.uncertain_utterance and event.type == "speech.final")
             or len(self.tracks) > len(audience.known_ids)
             or any(
                 t.participant_id not in audience.known_ids or t.confidence < 0.6
@@ -181,15 +187,24 @@ def advance(
     tracks = {t.track_id: t for t in state.tracks}
     overflow = state.overflow
     speaking, speaker = state.speaking, state.speaking_track
+    uncertain = state.uncertain_utterance
     known, paused = state.last_known_speaker, state.paused
     since, greeted = state.occupied_since, state.greeted
     cue = AffectCue()
     expression = state.expression
 
     if isinstance(payload, Arrival):
-        if payload.track_id not in tracks and len(tracks) >= 32:
+        if existing := tracks.get(payload.track_id):
+            # An anonymous or conflicting re-entry cannot inherit a binding.
+            if (
+                payload.participant_id != existing.participant_id
+                or payload.participant_id not in audience.known_ids
+            ):
+                payload = payload.model_copy(update={"participant_id": None})
+            tracks[payload.track_id] = payload
+        elif len(tracks) >= 32:
             overflow = True
-        elif payload.track_id not in tracks:
+        else:
             if payload.participant_id not in audience.known_ids:
                 payload = payload.model_copy(update={"participant_id": None})
             tracks[payload.track_id] = payload
@@ -201,13 +216,16 @@ def advance(
     elif isinstance(payload, TrackRef):
         tracks.pop(payload.track_id, None)
         if speaker == payload.track_id or not tracks:
+            uncertain = uncertain or speaking
             speaking, speaker = False, None
         expression = "curiosity" if tracks else "idle"
     elif isinstance(payload, SpeechStart):
+        uncertain = uncertain or speaking or audience.unknown_present
         speaking, speaker = True, payload.track_id
         cue = AffectCue(arousal=0.10)
     elif isinstance(payload, TextInput):
         if event.type == "speech.final":
+            uncertain = False
             speaking, speaker = False, None
         if payload.addressed:
             known = audience.speaker_id or known
@@ -224,6 +242,14 @@ def advance(
         expression = "curiosity" if tracks else "idle"
 
     present = tuple(tracks.values())
+    if speaking:
+        # Once attribution is lost, later position updates cannot retroactively
+        # establish who spoke. Only a final transcript closes this utterance.
+        uncertain = uncertain or audience.unknown_present
+        if speaker is not None:
+            track = tracks.get(speaker)
+            if not track or track.confidence < 0.6 or track.participant_id is None:
+                uncertain = True
     attention = _focus(present, state.attention, speaker)
     if not present:
         since, greeted = None, False
@@ -241,6 +267,7 @@ def advance(
             "overflow": overflow,
             "speaking": speaking,
             "speaking_track": speaker,
+            "uncertain_utterance": uncertain,
             "last_known_speaker": known,
             "mood": mood,
             "affect": affect,
