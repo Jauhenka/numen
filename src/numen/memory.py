@@ -113,6 +113,14 @@ class MemoryRepository:
             yield
 
     def record(self, memory: MemoryRecord) -> None:
+        if self._db.in_transaction:
+            raise sqlite3.OperationalError(
+                "memory writer busy with a turn, retry after completion"
+            )
+        with self.transaction():
+            self._record(memory)
+
+    def _record(self, memory: MemoryRecord) -> None:
         key = (memory.session_id, memory.character_id, memory.source_event_id)
         inserted = self._db.execute(
             """INSERT INTO memories VALUES(?,?,?,?)
@@ -183,7 +191,13 @@ class MemoryRepository:
         ).fetchone()
         return TurnResult.model_validate_json(row[0]) if row else None
 
-    def commit_turn(self, scope: MemoryScope, event_id: str, result: TurnResult) -> None:
+    def commit_turn(
+        self, scope: MemoryScope, event_id: str, result: TurnResult, claim: MemoryRecord | None
+    ) -> None:
+        if not self._db.in_transaction:
+            raise RuntimeError("turn commit requires a transaction")
+        if claim:
+            self._record(claim)
         self._db.execute(
             "INSERT INTO turns VALUES (?,?,?,?,?)",
             (

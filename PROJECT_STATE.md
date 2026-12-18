@@ -19,7 +19,7 @@
 ## Current limitations
 
 - Manual audience declarations and organizer-only commands trust the local operator. No identity verification, role enrollment, authentication or encryption. Use fictional data only. Newly created stores use owner-only permissions on this host. Exports contain restricted information. Expiry filters retrieval but leaves the source record available for organizer export. Subject deletion depends on accurate subject tags and cannot identify names in arbitrary free text.
-- One writer per database. Other event-loop handles serialize locally and competing processes can receive a busy error. A write reservation spans the model call. Search scans the scoped rows and uses exact words, without stemming or embeddings. No large-session measurements. Checkpoints and receipts accumulate until cleanup.
+- Use one event loop and process per live game. Handles on that loop share a writer lock and track audience changes per session and character. A valid audience change invalidates in-flight and queued proposals before waiting for the lock. Separate processes do not share this live audience signal. Competing processes and unrelated record writes during a turn can receive a busy error and should retry after completion. A write reservation spans the model call. Search scans the scoped rows and uses exact words, without stemming or embeddings. No large-session measurements. Checkpoints and receipts accumulate until cleanup.
 - The mock cycles authored lines. Recall is verified in captured requests, independent of the response. No delivery acknowledgements, real inference, microphone, camera, renderer or background reflection. Hardware validation, benchmark targets, soak testing, system-wide offline traffic audit and a project license remain pending.
 
 ## Task 2 verification
@@ -37,12 +37,14 @@ Offline locked sync and dependency checks passed. No paid API, device or real in
 
 | Command | Result |
 | --- | --- |
-| `pytest -q tests/integration/test_scoped_memory.py tests/unit/test_policy.py` | 27 passed, including all eight named scenarios |
+| `pytest -q tests/integration/test_scoped_memory.py tests/unit/test_policy.py` | 30 passed, including all eight named scenarios |
 | `pytest -q tests/integration/test_cli.py` | 10 passed |
-| `pytest -q && ruff check . && ruff format --check src tests` | 71 passed, lint and formatting clean |
+| `pytest -q && ruff check . && ruff format --check src tests` | 74 passed, lint and formatting clean |
 | `numen validate-character characters/oracle` and `numen validate-character characters/radio_operator` | Both validated |
 
 Regression tests caught provider errors containing private text in checkpoint writes, stale queued proposals after deletion, duplicate lore permissions, conflicting source events and late relationship updates. These checks passed after fixes. Four earlier pack tests needed complete copies of the new lore directory in their temporary fixtures.
+
+Separate review found that an arriving listener could wait behind a private turn and that a concurrent organizer write could be rolled back with a failing provider. Running `pytest -q tests/integration/test_scoped_memory.py -k 'inflight or suspended' --tb=short` first reproduced three failures. After applying the audience and writer guards all three passed. The tests use asyncio events to order the calls.
 
 ### Manual restart and privacy check
 

@@ -425,3 +425,69 @@ def test_private_audience_scope_does_not_fall_back_to_other_player(tmp_path):
             1,
         )
         assert repo.retrieve(SCOPE, "promise", ORDER, 1)[0].text == PROMISE
+
+
+class PausedProvider:
+    def __init__(self, *, fail=False):
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.fail = fail
+
+    async def stream(self, request):
+        self.started.set()
+        await self.release.wait()
+        if self.fail:
+            raise RuntimeError("unavailable")
+        yield LLMChunk(text="Restricted reply")
+
+
+@pytest.mark.parametrize("second_handle", [False, True])
+async def test_audience_change_invalidates_inflight_proposal(tmp_path, second_handle):
+    db = tmp_path / "test.sqlite"
+    provider = PausedProvider()
+    async with open_game(db, provider) as game, open_game(db, model()) as other:
+        arrived = asyncio.Event()
+        listener = other if second_handle else game
+
+        async def private_turn():
+            await game.handle(line("one"), audience=ORDER)
+            return [a.payload.text async for a in game.actions()]
+
+        async def arrival():
+            arrived.set()
+            await listener.handle(
+                Event(
+                    event_id="arrival",
+                    session_id="game",
+                    character_id="oracle",
+                    type="tick",
+                    observed_at=NOW,
+                    payload={},
+                ),
+                audience=Audience(),
+            )
+
+        first = asyncio.create_task(private_turn())
+        await provider.started.wait()
+        second = asyncio.create_task(arrival())
+        await arrived.wait()
+        provider.release.set()
+        actions, _ = await asyncio.gather(first, second)
+        assert not actions
+
+
+async def test_unrelated_record_cannot_join_a_suspended_turn(tmp_path):
+    provider = PausedProvider(fail=True)
+    async with open_game(tmp_path / "test.sqlite", provider) as game:
+        task = asyncio.create_task(game.handle(line("one")))
+        await provider.started.wait()
+        fact = record("world", "Gate closed", kind="world_fact", visibility="public")
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="busy"):
+                game.memory.record(fact)
+        finally:
+            provider.release.set()
+            with pytest.raises(RuntimeError, match="model provider failed"):
+                await task
+        game.memory.record(fact)
+        assert game.memory.retrieve(SCOPE, "gate", ORDER, 5) == [fact]
