@@ -262,6 +262,11 @@ class Runtime:
             )
         return self._results.get(event.event_id)
 
+    @property
+    def interruption_epoch(self) -> int:
+        """Media consumers use this to reject late recognition results."""
+        return self._scene.interrupt
+
     async def interrupt(self, reason: str) -> None:
         """Revoke the current generation and all outstanding presentation work."""
         await self._scene.stop()

@@ -5,7 +5,7 @@ import re
 import unicodedata
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 from .contracts import ActionEnvelope, DeliveryAck, SpeechCancel, SpeechSegment
@@ -105,6 +105,7 @@ class _Pending:
     character_id: str
     length: int
     confirmed: int | None = None
+    revoked: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class OutputCoordinator:
@@ -183,14 +184,25 @@ class OutputCoordinator:
         self._forget_if_idle(action.turn_id)
         return action
 
+    def cancellation(self, action: ActionEnvelope) -> asyncio.Event:
+        """Wake an adapter even while it is blocked synthesizing or playing."""
+        item = self._pending[action.action_id]
+        if item.turn_id != action.turn_id:
+            raise ValueError("incorrect playback turn")
+        return item.revoked
+
     async def cancel(self, turn_id: str) -> None:
         if turn_id not in self._sequence:
             return
         self.finish(turn_id)
         self._queue = deque(a for a in self._queue if a.turn_id != turn_id)
         sequence = self._sequence.pop(turn_id, 0)
+        sent = False
         for item in self._pending.values():
             if item.turn_id == turn_id:
+                item.revoked.set()
+                if sent:
+                    continue
                 self._stops.append(
                     ActionEnvelope(
                         action_id=str(uuid4()),
@@ -203,7 +215,7 @@ class OutputCoordinator:
                     )
                 )
                 self.ready.set()
-                break
+                sent = True
 
     async def interrupt(self) -> None:
         for turn in list(self._sequence):

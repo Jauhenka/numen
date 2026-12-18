@@ -14,3 +14,7 @@ dist/
 *.db
 *.gguf
 *.safetensors
+*.onnx
+*.onnx.json
+*.wav
+*.aiff

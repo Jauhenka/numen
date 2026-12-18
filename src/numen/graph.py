@@ -46,15 +46,23 @@ def _messages(
     context: TurnContext,
     index: KnowledgeIndex,
     memory: MemoryRepository | None,
+    language: str,
 ) -> tuple[Message, ...]:
     event, audience = context.event, context.audience
     current = context.character
+    speech = ""
+    if event.type == "speech.final":
+        language = {"ru": "Russian", "en": "English"}.get(language, language)
+        speech = (
+            f"\nSpeak one short sentence only in {language}, even if style mentions another "
+            "language. No translation, stage directions or markup."
+        )
     system = Message(
         role="system",
         content=(
             f"{system.content}\nSimulated affect: {current.expression}, "
             f"valence {current.affect.valence:.2f}, arousal {current.affect.arousal:.2f}, "
-            f"dominance {current.affect.dominance:.2f}."
+            f"dominance {current.affect.dominance:.2f}.{speech}"
         ),
     )
     if context.proactive:
@@ -143,7 +151,7 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
             character_id=definition.id,
             run_id=state["character"]["run_id"],
             turn_id=state["turn_id"],
-            messages=_messages(system, context, index, deps.memory),
+            messages=_messages(system, context, index, deps.memory, definition.language),
             allowed_actions=behavior.affordances,
             max_output_tokens=behavior.max_response_tokens,
         )

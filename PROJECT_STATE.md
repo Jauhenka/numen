@@ -1,6 +1,56 @@
 # Numen project state
 
-**Task 4 · Local streaming inference and cancellable output** is the current slice on `numen-task-4`. Task 5 has not started. See the [README](README.md#stream-a-local-model) for setup, smoke tests, the local CLI and the output adapter contract.
+**Task 5 · Voice and interruption** is the current slice on `numen-task-5`. Task 6 has not started. See [Speak with a character](README.md#speak-with-a-character) for setup, offline demo commands, options and provider contracts. The existing Local LLM Qwen 35B GGUF is reused in place. No Qwen weights were downloaded.
+
+## Implemented through Task 5
+
+- [VoiceSession](src/numen/voice.py) joins real microphone capture, WebRTC VAD, rolling CPU Whisper, the existing LangGraph workflow, CPU Piper and timed playback. Optional `--input voice` supports Russian and English. The CLI treats the microphone as public. Voice IDs select different Russian defaults. The operator can change the local voice and speed. No LLM access to asset paths or devices.
+- The media loop classifies 20 ms blocks. Automatic mode requires 100 ms sustained activity and ends after 440 ms silence by default. A short pre-roll protects word starts. A 15 s hard limit bounds each utterance before pre-roll. Whisper decodes a growing window every 1.5 seconds and at the endpoint. Partial, stale and duplicate transcripts stay out of cognitive state. A semantic `speech.ended` clears abandoned input without inventing dialogue. Final speech requests one short sentence in the configured language.
+- [Playback](src/numen/playback.py) is the single output owner for this adapter. It overlaps phrase synthesis and playback with model streaming. Each handed-off action has a revocation signal so a new onset, pause, audience change or explicit interrupt can stop the sink during synthesis or playback. Late chunks and mismatched IDs cannot start playback. Terminal receipts retain only verified prefix lengths. The real sink completes after the estimated last DAC sample. Interrupted Piper speech has unknown progress because Piper supplies no word alignment. The bounded mouth event history uses playback-clock amplitude and resets to zero on cancellation.
+- Optional [audio providers](src/numen/providers/audio.py) use a 50-frame microphone ring and 128-frame utterance queue, one native inference call per model at a time, at most two recognition tasks and two playback workers. Callback code does no inference, networking, graph or database work. An overrun or device failure degrades to text. Captured PCM and provisional transcripts are transient. No recording files or private transcript logs. See the [dependency decision](docs/adr/0001-local-voice.md) and [asset hashes](docs/voice-checksums.txt).
+
+## Decisions and current limitations
+
+1. Half duplex is the conservative default. It ignores capture during synthesis, playback and a short acoustic tail. Push-to-talk uses Return to toggle transmission on a terminal. Full duplex uses normalized correlation against 400 ms of recent speaker samples. This is an experimental reference filter with incomplete echo rejection. Prefer headphones or push-to-talk. There is no speaker identification, source separation or automatic attribution of overlapping voices.
+2. Speech is phrase-buffered with a 45 s playback worker deadline. A native operation can outlive cancellation but cannot authorize stale output. CPU speed, speech quality and endpoint behavior depend on device and voice. Mouth openness is approximate. This slice implements no renderer, camera or expressive TTS upgrade. The CLI reports redacted health and falls back to the same model profile for typed input. A failed model still requires operator recovery.
+3. A local language model can ignore the requested language or produce invalid formatting. The real Whisper tiny sample made errors even with generated speech. Test planned questions, names and accents before play. No accuracy or sustained-performance claim. Physical microphone and speaker checks used short controlled windows. No participant dialogue was recorded. In-room conversation, simultaneous independent speakers, noisy-room field use, acoustic false-interruption rate, last audible sample latency, P50/P95 and soak testing remain pending.
+
+## Task 5 verification
+
+Apple M1 Max, 64 GiB unified memory, macOS ARM64, Python 3.12.14. Baseline `fabf7d6` passed 153 tests with one hardware skip, Ruff lint and format. The isolated 2.0.4 speech spike returned empty audio. Version 1.12.40 produced three voices. The initial project install failed to load libonnxruntime. Explicitly pinning the matching core wheel fixed it. All four downloaded archives matched `(cd .tools/voices && shasum -a 256 -c ../../docs/voice-checksums.txt)`.
+
+| Command | Observed result |
+| --- | --- |
+| `.tools/bin/uv sync --offline --locked --cache-dir .uv-cache --extra test --extra audio` then `.tools/bin/uv pip check --cache-dir .uv-cache --offline` | Installed environment passed dependency checks. |
+| `pytest -q tests/integration/test_voice.py` | Red on missing audio module and then VoiceSession. Final 17 passed including all six named scenarios. |
+| `pytest -q tests/integration/test_cli.py -k voice --tb=short` | Initially rejected voice mode. Missing model directory now yields typed fallback. |
+| `pytest -q && ruff check . && ruff format --check src tests` | 171 passed, 9 opt-in skips. Lint and formatting clean. |
+
+Red-to-green cases also caught push-to-talk including the first released microphone block, disconnect during generation and recognizer failure leaving the character listening, conflicts between pack style and speech language, and missing operator status after invalid speech. Additional tests cover delayed recognition, stale synthesis, physical sink failures using fakes, partial delivery and a blocked sink.
+
+### Opt-in results
+
+Models were already provisioned for inference. No paid services. These small samples verify execution only.
+
+- `NUMEN_TEST_VOICE=1 pytest -q -s tests/hardware/test_audio_devices.py` passed four checks. For one synthetic phrase each, speech generation time divided by generated duration was 0.086 for Dmitri, 0.056 for LJSpeech and 0.053 for Denis. Rolling recognition time divided by that duration was 0.105, 0.106 and 0.110 respectively, including test resampling. Dmitri's question was recognized correctly in this run. English “Hello” became “below” and Denis gained a stray word. Twenty independent one-second seeded Gaussian noise windows at 80 PCM16 units standard deviation produced zero five-frame VAD starts. This is a synthetic noise check.
+- `NUMEN_TEST_VOICE_LLM=1 pytest -q -s tests/hardware/test_audio_devices.py -k local_voice_turn --tb=short` passed two checks. The existing `Qwen4-35B-A3B-Heretic-Q6_K.gguf` ran under the Local LLM llama.cpp server on 127.0.0.1:18035 with Task 4 flags. Piper questions mixed with seeded noise went through VAD, Whisper, LangGraph, Qwen, Piper and an in-memory fake sink. On the first attempt the English stream ended without a usage report after one played segment. The pack had Russian style instructions. After clarifying speech language and surfacing rejection status, both checks passed with one completed phrase each. Russian TTFT was 649 ms and first proposal 1,577 ms. English TTFT was 615 ms and first proposal 1,137 ms. These intervals start at inference, exclude playback and do not establish a cause for the first failure. The server was stopped.
+- `NUMEN_TEST_AUDIO_DEVICES=1 pytest -q -s tests/hardware/test_audio_devices.py -k test_audio_devices --tb=short` passed the Russian device test before adding the English case. The default Mac speaker played a synthetic question and stopped during a repeat. The sink stop call including stream restart took 121 ms. In 125 microphone blocks, VAD flagged 117 as voiced and the reference matched 16. The counts are not labeled ground truth. They give no assurance of reliable hands-free interruption.
+- `NUMEN_TEST_AUDIO_DEVICES=1 pytest -q -s tests/hardware/test_audio_devices.py -k english_barge_in --tb=short` passed. A scripted English response played through Piper and the physical speaker. A simulated semantic onset interrupted it after about 350 ms of speech. Mouth openness reset to zero and the receipt was cancelled with unknown progress. Onset to adapter idle was 120.6 ms. No instrument measured the last audible sample.
+
+## Continue development
+
+1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and the [plan](2026-12-18-numen-implementation-plan.en.md). Activate the locked environment. Run the full mock suite and lint checks. Keep real devices opt-in and reuse the existing Local LLM files.
+2. Start Task 6 only when requested. Write the named fake vision and consent tests first. Preserve independent interruption, anonymous voice operation, scoped retrieval and conservative delivery handling. Never infer identity from a microphone or a weak track.
+3. Verify each scoped increment, update this file and commit it.
+
+| Pending task | Goal |
+| --- | --- |
+| 6 | Consent-scoped vision and identity |
+| 7 | Replaceable digital presentation |
+| 8 | Organizer controls, permitted game actions and reliability |
+| 9 | Replay evaluation, license inventory and field validation |
+
+## Historical Task 4 record
 
 ## Implemented through Task 4
 
@@ -46,20 +96,6 @@ A separate local MLX transport probe used a tiny initialized synthetic Qwen3 arc
 - `NUMEN_TEST_LOCAL_LLM=1 NUMEN_BASE_URL=http://127.0.0.1:18871/v1 pytest -q -s tests/hardware/test_local_llm.py` passed with `mlx-community/Qwen3-0.6B-4bit` revision `73e3e38d981303bc594367cd910ea6eb48349da8`. The server logged BrokenPipeError on intentional disconnect and served the next request.
 - `NUMEN_TEST_LOCAL_LLM=1 NUMEN_MODEL=qwen4 NUMEN_BASE_URL=http://127.0.0.1:18035/v1 pytest -q -s tests/hardware/test_local_llm.py` passed with the existing `Qwen4-35B-A3B-Heretic-Q6_K.gguf`. Used `--offline -ngl all -c 16384 -np 1 --alias qwen4 --reasoning off` and the checkpoint template. Flash Attention over K/V rows was disabled by the server. It logged task cancellation, released the slot and served the next request. Its three decode rates were 42.31, 42.58 and 42.65 tokens/s. The first CLI smoke rejected paragraph breaks after complete sentences. `pytest -q tests/unit/test_stream_parser.py -k paragraph --tb=short` reproduced that failure. After the fix, the hardware test passed again and `numen run --character characters/oracle --profile local --model qwen4 --base-url http://127.0.0.1:18035/v1 --timings` streamed 11 segments, first at 876 ms. The post-review CLI rerun streamed seven segments, first at 869 ms, with some mixed-language output.
 - Both test servers were stopped. Client close time measures local stream cleanup only. No claim about GPU stop time or audible latency. Q4/Q5 35B, full system memory and swap, P50/P95 across 50+ representative turns, concurrent voice, vision and rendering, noisy-room and soak targets remain unmeasured.
-
-## Continue development
-
-1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and the [plan](2026-12-18-numen-implementation-plan.en.md). Sync the locked environment, activate it and rerun the verification commands. Reuse existing local model files.
-2. Begin Task 5 only when requested. Write its fake-device tests first. Connect the playback adapter to the existing cancellation and acknowledgment contract. Keep capture, playback and synthesis outside the graph. Do not infer audible delivery from generated tokens.
-3. Keep hardware tests opt-in, document actual results and commit the scoped increment.
-
-| Pending task | Goal |
-| --- | --- |
-| 5 | Voice and interruption |
-| 6 | Consent-scoped vision and identity |
-| 7 | Replaceable digital presentation |
-| 8 | Organizer controls, permitted game actions and reliability |
-| 9 | Replay evaluation, license inventory and field validation |
 
 ## Historical Task 3 record
 

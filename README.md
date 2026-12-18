@@ -1,6 +1,6 @@
 # Numen
 
-Numen runs fictional characters for live-action role-playing games. The text runtime lets you type to an oracle or a lighthouse radio operator. A real LangGraph turn chooses whether to answer. The mock provider cycles through the pack's Russian lines regardless of the question.
+Numen runs fictional characters for live-action role-playing games. The text and voice runtime lets you type or speak to an oracle or a lighthouse radio operator. A real LangGraph turn chooses whether to answer. The mock provider cycles through the pack's Russian lines regardless of the question.
 
 ## Try it
 
@@ -86,6 +86,63 @@ Thinking defaults off. `--thinking` requests it through the chat template on mod
 
 The 0.6B profile is useful for setup. Check responses in character before using any model in play. The [0.6B model card](https://huggingface.co/mlx-community/Qwen3-0.6B-4bit) and local metadata for the tested [35B GGUF](https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF) list Apache-2.0. [llama.cpp](https://github.com/ggml-org/llama.cpp) uses MIT. [MLX LM](https://github.com/ml-explore/mlx-lm) and [MLX](https://github.com/ml-explore/mlx) use MIT. Weights and server dependencies stay outside the runtime package.
 
+## Speak with a character
+
+Start the existing [local llama.cpp server](#stream-a-local-model) in another terminal. On the provisioned development Mac the audio extra and speech files already exist. Reuse them. Run in the project directory, with permission to use the microphone and speakers. Start with headphones.
+
+```sh
+source .venv/bin/activate
+numen run --character characters/oracle --profile local --model qwen4 \
+  --base-url http://127.0.0.1:18035/v1 --input voice --voice-mode ptt --timings
+```
+
+Press Return to start speaking and again to release. Try “Кто ты?” Press Return while the character is speaking to interrupt. Ctrl-C closes the session. Use `--language en` for English or `--character characters/radio_operator` for the Russian radio voice. The default `mock` profile plays a scripted reply in the pack's original language. A local profile is needed for unscripted dialogue.
+
+| `--voice-mode` | Behavior |
+| --- | --- |
+| `half` (default) | Automatically listen between responses. Discard mic input during synthesis and playback plus a 250 ms acoustic tail. |
+| `ptt` | Return toggles transmission in a terminal. The microphone stays open. Only pressed frames and a silent endpoint reach recognition. |
+| `duplex` | Experimental hands-free interruption. Compare microphone frames to recent output. Use headphones. Reflections can cause false interruptions and matching speech may be suppressed. |
+
+The CLI treats speech as public. A shared microphone cannot verify identity. `--player` and `--faction` apply to typed input only. Overlapping speakers require human clarification. There is no audio recording or transcript log. Use fictional dialogue. Avoid capture without consent. If a device, speech backend or model fails, voice mode closes and the CLI offers typed fallback. It retains the current model profile. `--timings` prints the last turn's model and segment times on exit. It does not measure audible delay.
+
+### Provision audio on a fresh checkout
+
+The speech stack is optional. Install on Python 3.12 with a compatible PortAudio backend. The [dependency decision](docs/adr/0001-local-voice.md) covers native wheels and licensing. Download only missing [Whisper](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/whisper/index.html) and [Piper](https://k2-fsa.github.io/sherpa/onnx/tts/all/Russian/vits-piper-ru_RU-dmitri-medium.html) assets. These commands never download a language model.
+
+```sh
+uv sync --locked --extra test --extra audio
+mkdir -p .tools/voices
+(
+  set -e
+  cd .tools/voices
+  for name in sherpa-onnx-whisper-tiny vits-piper-ru_RU-dmitri-medium \
+      vits-piper-ru_RU-denis-medium vits-piper-en_US-ljspeech-medium
+  do
+    if test -d "$name"; then continue; fi
+    release=tts-models
+    if test "$name" = sherpa-onnx-whisper-tiny; then release=asr-models; fi
+    curl -fL -O "https://github.com/k2-fsa/sherpa-onnx/releases/download/$release/$name.tar.bz2"
+    grep "  $name.tar.bz2$" ../../docs/voice-checksums.txt | shasum -a 256 -c -
+    tar xjf "$name.tar.bz2"
+  done
+)
+```
+
+After provisioning, `uv sync --offline --locked --extra test --extra audio` works with a populated cache. Set `--audio-models DIR` to use another local root. The oracle uses Dmitri, the radio operator uses Denis and English uses LJSpeech. Override with `--piper-voice DIR` pointing to a trusted `vits-piper-NAME` folder containing `NAME.onnx`, `tokens.txt` and `espeak-ng-data`. Only the operator selects a filesystem path. Tune `--speed` (0.5–2), `--vad` (0–3), `--onset-ms` (40–500, default 100), `--endpoint-ms` (100–2000, default 440) and `--echo-threshold` (0–1, excluding zero, default 0.65).
+
+### Verify voice
+
+```sh
+pytest -q tests/integration/test_voice.py
+NUMEN_TEST_VOICE=1 pytest -q -s tests/hardware/test_audio_devices.py
+NUMEN_TEST_VOICE_LLM=1 pytest -q -s tests/hardware/test_audio_devices.py -k local_voice_turn
+```
+
+The second command synthesizes and recognizes test phrases in memory. The third uses the local Qwen server on port 18035 with a fake sink. The separate command `NUMEN_TEST_AUDIO_DEVICES=1 pytest -q -s tests/hardware/test_audio_devices.py` **opens the default microphone and plays brief speech**. Use it only with consent. Device checks retain counts and timings.
+
+For embedding, run one [VoiceSession](src/numen/voice.py) as an async context manager per runtime and call `await session.listen(frames)`. Its output task owns the action drain. Use `await session.flush()` for finite fixtures. [Audio providers](src/numen/providers/audio.py) exchange timestamped mono little-endian PCM16, 20 ms input frames at 16 kHz and phrase-level output at the voice sample rate. Raw frames stay outside the graph. Utterance IDs bind rolling and final transcripts. Output chunks carry the runtime turn ID and the envelope action ID as segment ID. A sink returns from `play` only on completion. `session.mouth` holds recent playback-clock amplitude events and `session.health` exposes redacted status. Integrate the existing `runtime.interrupt` or `speech.started` boundary for immediate revocation.
+
 ## Replay a live encounter
 
 ```sh
@@ -112,7 +169,7 @@ Replay files are trusted game fixtures. Each line supplies `at_s` (nondecreasing
 
 The pack's `behavior.proactive` switch enables greetings. The oracle waits for two seconds of stable occupancy, greets once per encounter, and enforces at least 60 seconds between greetings. A direct exchange counts as engagement. Configure `arrival_delay_seconds` and `greeting_cooldown_seconds` in the pack. The same graph handles direct dialogue and proactive greetings. Greetings omit dialogue history and private memories.
 
-For an embedded runtime, schedule `runtime.run_timer(stop_event)` on the same asyncio loop as `handle`. Drain actions separately, set the stop event and await the timer before closing. It skips busy turns, full queues and settled empty scenes. Replay drives ticks explicitly. The basic `run` command remains a typed terminal.
+For an embedded runtime, schedule `runtime.run_timer(stop_event)` on the same asyncio loop as `handle`. Drain actions separately, set the stop event and await the timer before closing. It skips busy turns, full queues and settled empty scenes. Replay drives ticks explicitly. The basic `run` command defaults to typed input.
 
 Use `await runtime.flush_reflection()` when a replay or test needs a deterministic boundary. Reflection is a bounded, low-priority rule for game-confirmed outcomes. It can skip work when a newer turn takes priority. No extra inference is involved.
 
@@ -183,7 +240,7 @@ flowchart LR
     F --> J[Commit turn and buffered proposals]
     G --> K[Cancellable output]
     J --> K
-    K --> H[Terminal or semantic adapter]
+    K --> H[Terminal or voice adapter]
     H --> L[Delivery receipts]
     J -.-> I[Version-checked reflection]
 ```

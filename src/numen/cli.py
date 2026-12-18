@@ -1,10 +1,11 @@
-"""Local text adapter and organizer-only session operations."""
+"""Local text and voice adapters and organizer-only session operations."""
 
 import argparse
 import asyncio
 import json
 import sqlite3
 import sys
+from contextlib import AsyncExitStack
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -35,6 +36,8 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None
     if args.command == "replay":
         await replay(args.file, character, provider, args.session, args.db)
         return
+    if args.input == "voice" and args.language:
+        character = character.model_copy(update={"language": args.language})
     audience = Audience()
     if args.player:
         audience = Audience(
@@ -46,7 +49,73 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None
     async with Runtime.open(
         character, provider, session_id=args.session, db_path=args.db
     ) as runtime:
+        if args.input == "voice":
+            await _voice(runtime, character, args)
+            print("Voice unavailable · text fallback", file=sys.stderr)
         await _terminal(runtime, audience, character.display_name, args)
+
+
+async def _voice(runtime: Runtime, character: CharacterDefinition, args: argparse.Namespace):
+    from .providers.audio import Microphone, Piper, ReferenceEcho, Speaker, WebRTCVAD, Whisper
+    from .voice import VoiceSession
+
+    language = character.language
+    name = (
+        "en_US-ljspeech-medium"
+        if language == "en"
+        else {"beacon_07": "ru_RU-denis-medium"}.get(
+            character.presentation.voice_id, "ru_RU-dmitri-medium"
+        )
+    )
+    folder = args.piper_voice or args.audio_models / ("vits-piper-" + name)
+    async with AsyncExitStack() as devices:
+        try:
+            if args.voice_mode == "ptt" and not sys.stdin.isatty():
+                raise OSError("push-to-talk requires a terminal")
+            recognizer = Whisper(args.audio_models / "sherpa-onnx-whisper-tiny", language)
+            tts = Piper(folder, args.speed)
+            vad = WebRTCVAD(args.vad)
+            echo = ReferenceEcho(args.echo_threshold) if args.voice_mode == "duplex" else None
+            sink = await devices.enter_async_context(Speaker(tts.sample_rate, reference=echo))
+            mic = await devices.enter_async_context(Microphone())
+        except Exception as exc:  # noqa: BLE001 - startup includes native device errors
+            print(
+                f"Audio startup failed ({type(exc).__name__}). Check audio extra, models and devices.",
+                file=sys.stderr,
+            )
+            return
+        if args.voice_mode == "ptt":
+
+            def toggle():
+                if not sys.stdin.readline():
+                    loop.remove_reader(sys.stdin)
+                    mic.pressed = False
+                    return
+                mic.pressed = not mic.pressed
+                print("Listening" if mic.pressed else "Released", file=sys.stderr)
+
+            loop = asyncio.get_running_loop()
+            loop.add_reader(sys.stdin, toggle)
+            devices.callback(loop.remove_reader, sys.stdin)
+            print("Press Return to start speaking and again to release.", file=sys.stderr)
+        print(f"Voice active ({language}, {args.voice_mode}) · Ctrl-C to exit", file=sys.stderr)
+        async with VoiceSession(
+            runtime,
+            recognizer,
+            tts,
+            sink,
+            vad=vad,
+            echo=echo,
+            mode=args.voice_mode,
+            endpoint_ms=args.endpoint_ms,
+            onset_ms=args.onset_ms,
+        ) as voice:
+            try:
+                await voice.listen(mic)
+            finally:
+                print(json.dumps(asdict(voice.health)), file=sys.stderr)
+                if args.timings:
+                    print(json.dumps(asdict(runtime.timings)), file=sys.stderr)
 
 
 async def _display(runtime: Runtime, event: Event, audience: Audience, name: str):
@@ -133,7 +202,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("validate-character", help="validate a pack directory")
     check.add_argument("character", type=Path)
-    run = commands.add_parser("run", help="start a text session")
+    run = commands.add_parser("run", help="start a text or voice session")
     run.add_argument("--character", type=Path, required=True)
     run.add_argument("--profile", choices=["mock", "local"], default="mock")
     run.add_argument("--model", default="default_model")
@@ -142,7 +211,20 @@ def main() -> int:
     run.add_argument("--max-tokens", type=int, default=1024)
     run.add_argument("--prompt-bytes", type=int, default=8192)
     run.add_argument("--timings", action="store_true")
-    run.add_argument("--input", choices=["text"], default="text")
+    run.add_argument("--input", choices=["text", "voice"], default="text")
+    run.add_argument("--audio-models", type=Path, default=Path(".tools/voices"))
+    run.add_argument(
+        "--piper-voice", type=Path, help="trusted local vits-piper voice directory"
+    )
+    run.add_argument(
+        "--language", choices=["ru", "en"], help="voice language (default from pack)"
+    )
+    run.add_argument("--speed", type=float, default=1.0)
+    run.add_argument("--voice-mode", choices=["half", "duplex", "ptt"], default="half")
+    run.add_argument("--endpoint-ms", type=int, default=440)
+    run.add_argument("--onset-ms", type=int, default=100)
+    run.add_argument("--echo-threshold", type=float, default=0.65)
+    run.add_argument("--vad", type=int, choices=range(4), default=2)
     run.add_argument("--db", type=Path, help="enable local durable storage")
     run.add_argument("--session", default="local")
     run.add_argument("--player", help="organizer-verified sole listener and speaker")

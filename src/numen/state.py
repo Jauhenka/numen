@@ -223,6 +223,10 @@ def advance(
         uncertain = uncertain or speaking or audience.unknown_present
         speaking, speaker = True, payload.track_id
         cue = AffectCue(arousal=0.10)
+    elif event.type == "speech.ended":
+        # Recognition failed, or the input was empty. No invented transcript.
+        speaking, speaker, uncertain = False, None, False
+        expression = "idle"
     elif isinstance(payload, TextInput):
         if event.type == "speech.final":
             uncertain = False

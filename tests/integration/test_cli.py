@@ -193,3 +193,18 @@ def test_cli_confirms_each_printed_segment(tmp_path):
             ).fetchone()[0]
             == 3
         )
+
+
+def test_voice_unprovisioned_falls_back_without_accessing_devices(tmp_path):
+    run = cli(
+        "run",
+        "--character",
+        "characters/oracle",
+        "--input",
+        "voice",
+        "--audio-models",
+        str(tmp_path),
+        stdin="Hello\n/quit\n",
+    )
+    assert run.returncode == 0 and "Кто потревожил" in run.stdout
+    assert "text fallback" in run.stderr and "Traceback" not in run.stderr
