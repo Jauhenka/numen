@@ -109,6 +109,7 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
             mode=args.voice_mode,
             endpoint_ms=args.endpoint_ms,
             onset_ms=args.onset_ms,
+            notify=lambda message: print(message, file=sys.stderr),
         ) as voice:
             try:
                 await voice.listen(mic)

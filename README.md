@@ -104,7 +104,7 @@ Press Return to start speaking and again to release. Try “Кто ты?” Pres
 | `ptt` | Return toggles transmission in a terminal. The microphone stays open. Only pressed frames and a silent endpoint reach recognition. |
 | `duplex` | Experimental hands-free interruption. Compare microphone frames to recent output. Use headphones. Reflections can cause false interruptions and matching speech may be suppressed. |
 
-The CLI treats speech as public. A shared microphone cannot verify identity. `--player` and `--faction` apply to typed input only. Overlapping speakers require human clarification. There is no audio recording or transcript log. Use fictional dialogue. Avoid capture without consent. If a device, speech backend or model fails, voice mode closes and the CLI offers typed fallback. It retains the current model profile. `--timings` prints the last turn's model and segment times on exit. It does not measure audible delay.
+The CLI treats speech as public. A shared microphone cannot verify identity. `--player` and `--faction` apply to typed input only. Overlapping speakers require human clarification. There is no audio recording or transcript log. Use fictional dialogue. Avoid capture without consent. The CLI reports rejected responses immediately without displaying the text. If a device, speech backend or model fails, voice mode closes and the CLI offers typed fallback. It retains the current model profile. `--timings` prints the last turn's model and segment times on exit. It does not measure audible delay.
 
 ### Provision audio on a fresh checkout
 
@@ -142,6 +142,8 @@ NUMEN_TEST_VOICE_LLM=1 pytest -q -s tests/hardware/test_audio_devices.py -k loca
 The second command synthesizes and recognizes test phrases in memory. The third uses the local Qwen server on port 18035 with a fake sink. The separate command `NUMEN_TEST_AUDIO_DEVICES=1 pytest -q -s tests/hardware/test_audio_devices.py` **opens the default microphone and plays brief speech**. Use it only with consent. Device checks retain counts and timings.
 
 For embedding, run one [VoiceSession](src/numen/voice.py) as an async context manager per runtime and call `await session.listen(frames)`. Its output task owns the action drain. Use `await session.flush()` for finite fixtures. [Audio providers](src/numen/providers/audio.py) exchange timestamped mono little-endian PCM16, 20 ms input frames at 16 kHz and phrase-level output at the voice sample rate. Raw frames stay outside the graph. Utterance IDs bind rolling and final transcripts. Output chunks carry the runtime turn ID and the envelope action ID as segment ID. A sink returns from `play` only on completion. `session.mouth` holds recent playback-clock amplitude events and `session.health` exposes redacted status. Integrate the existing `runtime.interrupt` or `speech.started` boundary for immediate revocation.
+
+An embedded session defaults to an unknown audience. A change of listeners or an external interruption invalidates previously supplied permissions. Start a new session with freshly verified permissions to restore them. At capacity, a new onset still interrupts and drops the incoming utterance. Recognition times out after 20 seconds or 5 seconds from reading the endpoint. The timeout excludes language generation and playback.
 
 ## Replay a live encounter
 

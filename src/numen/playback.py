@@ -92,13 +92,13 @@ class Playback:
                 )
             )
 
-        async def render():
+        async def render() -> bool:
             nonlocal end, started, stage
             stream = self.tts.synthesize(segment)
             try:
                 async for chunk in stream:
                     if revoked.is_set():
-                        return
+                        return False
                     if (chunk.turn_id, chunk.segment_id) != (
                         segment.turn_id,
                         segment.segment_id,
@@ -116,7 +116,7 @@ class Playback:
                         self._level(chunk, chunk.pcm)
                     await self.sink.play(chunk)
                     if revoked.is_set():
-                        return
+                        return False
                     self.last_sound = self.runtime.clock()
                     if chunk.delivered_end is not None:
                         end = chunk.delivered_end
@@ -124,6 +124,7 @@ class Playback:
                     stage = "tts"
                 if not started or end is not None and end != len(segment.text):
                     raise ValueError("incomplete audio")
+                return True
             finally:
                 if close := getattr(stream, "aclose", None):
                     await close()
@@ -146,11 +147,13 @@ class Playback:
             done, _ = await asyncio.wait(
                 (worker, watch), timeout=45, return_when=asyncio.FIRST_COMPLETED
             )
-            if not revoked.is_set():
+            # The worker can finish before a stop wakes this supervisor.
+            if worker in done and not worker.cancelled() and not worker.exception():
+                complete = worker.result()
+            elif not revoked.is_set():
                 if worker not in done:
                     raise TimeoutError
-                worker.result()
-                complete = True
+                raise RuntimeError("audio worker aborted")
         except Exception:  # noqa: BLE001 - provider details may contain private text
             setattr(self.health, stage, "failed")
             self.health.text_fallback = True

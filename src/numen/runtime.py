@@ -44,6 +44,7 @@ class _Scene:
     audience: Audience = field(default_factory=Audience)
     version: int = 0
     interrupt: int = 0
+    onset: tuple[str, int] | None = None
     live: CharacterState | None = None
     privacy_version: str | None = None
     active: TurnContext | None = None
@@ -271,6 +272,27 @@ class Runtime:
         """Revoke the current generation and all outstanding presentation work."""
         await self._scene.stop()
 
+    def speech_epoch(self, start_id: str) -> int | None:
+        onset = self._scene.onset
+        return onset[1] if onset and onset[0] == start_id else None
+
+    async def finish_speech(self, start_id: str, text: str = "") -> TurnResult | None:
+        """An endpoint can only settle its own onset, even across unrelated ticks."""
+        async with self._lock:
+            epoch = self.speech_epoch(start_id)
+            if epoch is None:
+                return None
+            final = bool(text.strip()) and epoch == self._scene.interrupt
+            event = Event(
+                event_id=str(uuid4()),
+                session_id=self.scope.session_id,
+                character_id=self.scope.character_id,
+                type="speech.final" if final else "speech.ended",
+                payload={"text": text} if final else {},
+            )
+            version = (self._scene.version, self._scene.interrupt)
+            return await self._turn(event, self._scene.audience, version)
+
     async def handle(self, event: Event, *, audience: Audience | None = None) -> TurnResult:
         if (event.character_id, event.session_id) != (
             self.scope.character_id,
@@ -291,6 +313,10 @@ class Runtime:
         outcome = pending[event.event_id] = asyncio.get_running_loop().create_future()
         try:
             version = await self._scene.observe(event, audience)
+            # Bind before waiting for the writer. A stop during the graph must
+            # also invalidate recognition that has yet to start.
+            if event.type == "speech.started":
+                self._scene.onset = (event.event_id, version[1])
             async with self._lock:
                 result = await self._turn(event, audience, version)
             outcome.set_result(result)
@@ -426,6 +452,13 @@ class Runtime:
                     self._results[event.event_id] = result
 
             self.state = self._scene.live = updated
+            # Another onset can arrive while the graph is running.
+            if (
+                event.type in {"speech.ended", "speech.final"}
+                and self._scene.onset
+                and self._scene.onset[1] <= version[1]
+            ):
+                self._scene.onset = None
             self._scene.privacy_version = self._privacy_version
             for action in cues:
                 await self.output.submit(action)

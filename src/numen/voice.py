@@ -34,6 +34,7 @@ class VoiceSession:
         endpoint_ms: int = 440,
         onset_ms: int = 100,
         audience: Audience | None = None,
+        notify: Callable[[str], None] | None = None,
     ):
         if (
             mode not in {"half", "duplex", "ptt"}
@@ -53,9 +54,11 @@ class VoiceSession:
         self.endpoint_frames = (endpoint_ms + 19) // 20
         self.onset_frames = (onset_ms + 19) // 20
         self.audience = audience or Audience()
+        self.notify = notify
+        self.recognition_timeout = 5.0
         self._utterance = None
-        self._last_start = None
-        self._epoch = 0
+        self._start_id = None
+        self._authority_epoch = runtime.interruption_epoch
         self._readers: set[asyncio.Task] = set()
 
     async def __aenter__(self):
@@ -85,63 +88,77 @@ class VoiceSession:
         finally:
             idle.cancel()
 
-    async def _event(self, kind, **payload):
+    async def begin(self, utterance_id: str):
+        # Never reassert old permissions after an external scene change.
+        if self.runtime.interruption_epoch != self._authority_epoch:
+            self.audience = Audience()
+        self._utterance = utterance_id
+        self._start_id = str(uuid4())
         event = Event(
-            event_id=str(uuid4()),
-            type=kind,
+            event_id=self._start_id,
+            type="speech.started",
             session_id=self.runtime.scope.session_id,
             character_id=self.runtime.scope.character_id,
-            payload=payload,
+            payload={},
         )
-        return await self.runtime.handle(event, audience=self.audience)
-
-    async def begin(self, utterance_id: str):
-        self._utterance = utterance_id
-        self._last_start = (await self._event("speech.started")).turn_id
-        self._epoch = self.runtime.interruption_epoch
+        await self.runtime.handle(event, audience=self.audience)
+        self._authority_epoch = self.runtime.speech_epoch(event.event_id)
 
     async def _end(self):
-        # A disconnect can cancel a final or empty endpoint before it commits.
-        state = self.runtime.state
-        if self._utterance is not None or (
-            state.speaking and state.turn_id == self._last_start
-        ):
-            self._utterance = None
-            await self._event("speech.ended")
+        self._utterance = None
+        if self._start_id:
+            await self.runtime.finish_speech(self._start_id)
 
     async def transcript(self, item: Transcript):
         if not item.final or item.utterance_id != self._utterance:
             return
-        if not item.text.strip() or self._epoch != self.runtime.interruption_epoch:
-            await self._end()
-            return
+        start_id = self._start_id
         self._utterance = None
         try:
-            result = await self._event("speech.final", text=item.text)
-            self.health.model = "rejected" if result.status == "rejected" else "ready"
+            result = await self.runtime.finish_speech(start_id, item.text)
         except (RuntimeError, BufferError):
             self.health.model = "failed"
             self.health.text_fallback = True
-            await self._event("speech.ended")
+            await self.runtime.finish_speech(start_id)
+            return
+        if result:
+            self.health.model = "rejected" if result.status == "rejected" else "ready"
+            if self.notify and result.status == "rejected":
+                self.notify("Voice response rejected.")
 
     async def _recognize(self, uid: str, queue: asyncio.Queue[SpeechFrame]):
+        deadline = asyncio.timeout(15 + self.recognition_timeout)
+
         async def stream():
             while True:
                 packet = await queue.get()
+                if packet.final:
+                    deadline.reschedule(
+                        asyncio.get_running_loop().time() + self.recognition_timeout
+                    )
                 yield packet
                 if packet.final:
                     return
 
         try:
-            async for item in self.recognizer.transcribe(stream()):
-                if uid != self._utterance:
-                    return
-                if item.utterance_id == uid and item.final:
-                    await self.transcript(item)
-                    return
-        except Exception:  # noqa: BLE001 - do not surface model data
+            async with deadline:
+                async for item in self.recognizer.transcribe(stream()):
+                    if uid != self._utterance:
+                        return
+                    if item.utterance_id == uid and item.final:
+                        break
+                else:
+                    item = None
+        except (Exception, asyncio.CancelledError) as exc:
+            # Distinguish shutdown from a provider aborting its own stream.
+            if isinstance(exc, asyncio.CancelledError) and asyncio.current_task().cancelling():
+                raise
             self.health.stt = "failed"
             self.health.text_fallback = True
+        else:
+            if item is not None:
+                await self.transcript(item)
+                return
         if uid == self._utterance:
             await self._end()
 
@@ -149,6 +166,8 @@ class VoiceSession:
         """Bounded pre-roll, sustained onset, silence endpoint and 15 s hard limit."""
         lead = deque(maxlen=self.onset_frames + 6)
         voiced = silent = duration = 0
+        dropping = False
+        silence_limit = 1 if self.mode == "ptt" else self.endpoint_frames
         queue = None
         try:
             async for frame in frames:
@@ -164,6 +183,10 @@ class VoiceSession:
                     self.health.echo_frames += 1
                     frame = MicFrame(at_s=frame.at_s, pcm=bytes(640))
                 speech = frame.pressed if self.mode == "ptt" else self.vad(frame)
+                if dropping:
+                    silent = 0 if speech else silent + 1
+                    dropping = silent < silence_limit
+                    continue
                 if queue is None:
                     if self.mode != "ptt":
                         lead.append(frame)
@@ -171,7 +194,13 @@ class VoiceSession:
                     if voiced < (1 if self.mode == "ptt" else self.onset_frames):
                         continue
                     if len(self._readers) >= 2:
+                        # Capacity limits recognition, never barge-in.
+                        await self.runtime.interrupt("recognition busy")
+                        await self._end()
                         self.health.dropped += 1
+                        lead.clear()
+                        dropping = True
+                        voiced = silent = 0
                         continue
                     uid = str(uuid4())
                     await self.begin(uid)
@@ -187,9 +216,7 @@ class VoiceSession:
                     frame = MicFrame(at_s=frame.at_s, pcm=bytes(640))
                 duration += 1
                 silent = 0 if speech else silent + 1
-                final = duration >= 750 or silent >= (
-                    1 if self.mode == "ptt" else self.endpoint_frames
-                )
+                final = duration >= 750 or silent >= silence_limit
                 queue.put_nowait(
                     SpeechFrame(**frame.model_dump(), utterance_id=uid, final=final)
                 )

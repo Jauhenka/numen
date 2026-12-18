@@ -1,8 +1,11 @@
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from numen.config import load_character
 from numen.contracts import Event
+from numen.policy import Audience
 from numen.providers.audio import (
     AudioChunk,
     FakeSink,
@@ -261,7 +264,8 @@ async def test_driver_failure_does_not_confirm_delivery():
         assert voice.runtime.output.receipts[-1].status == "segment.cancelled"
 
 
-async def test_disconnect_during_generation_does_not_leave_fallback_listening():
+@pytest.mark.parametrize("tick", [False, True])
+async def test_disconnect_during_generation_does_not_leave_fallback_listening(tick):
     started = asyncio.Event()
 
     class Paused:
@@ -274,6 +278,16 @@ async def test_disconnect_during_generation_does_not_leave_fallback_listening():
     async def mic():
         async for frame in frames(*([SOUND] * 10 + [QUIET] * 30)):
             yield frame
+            if tick and frame.at_s == 9 / 50:
+                await game.handle(
+                    Event(
+                        event_id="tick",
+                        session_id="voice",
+                        character_id="oracle",
+                        type="tick",
+                        payload={},
+                    )
+                )
         await asyncio.wait_for(started.wait(), 3)
         raise OSError("unplugged")
 
@@ -307,10 +321,11 @@ async def test_no_stt_on_own_playback_or_acoustic_tail():
         assert not llm.requests and voice.runtime.state.revision == 0
 
 
-async def test_stt_error_health_closes_utterance():
+@pytest.mark.parametrize("failure", [ValueError, asyncio.CancelledError])
+async def test_stt_error_health_closes_utterance(failure):
     class Broken:
         async def transcribe(self, frames):
-            raise ValueError("private")
+            raise failure("private")
             yield
 
     voice, llm = session()
@@ -350,12 +365,161 @@ async def test_configured_language_wins_over_pack_style_for_speech():
 
 
 async def test_rejected_speech_is_visible_to_operator():
+    notices = []
     provider = FakeLLM([LLMChunk(text="<invalid>")])
     game = Runtime(PACK, provider, session_id="voice")
     async with VoiceSession(
-        game, Recognizer(), Synth(), FakeSink(), vad=lambda _: True
+        game, Recognizer(), Synth(), FakeSink(), vad=lambda _: True, notify=notices.append
     ) as voice:
         await voice.begin("one")
         await voice.transcript(transcript())
+        assert notices == ["Voice response rejected."]
         await voice.flush()
         assert voice.health.model == "rejected" and not voice.sink.played
+
+
+async def test_interrupt_before_speech_start_commits_revokes_transcript():
+    voice, llm = session()
+    async with voice:
+        start = asyncio.create_task(voice.begin("one"))
+        await asyncio.sleep(0)
+        assert voice.runtime.interruption_epoch == 1
+        await voice.runtime.interrupt("stop")
+        await start
+        await voice.transcript(transcript())
+        await voice.flush()
+        assert not llm.requests and not voice.sink.played
+        assert not voice.runtime.state.speaking
+
+
+async def test_stale_endpoint_cannot_clear_new_speakers_uncertainty():
+    voice, llm = session()
+    game = voice.runtime
+    async with voice:
+        await voice.begin("one")
+        await game.handle(
+            Event(
+                event_id="other",
+                session_id="voice",
+                character_id="oracle",
+                type="speech.started",
+                payload={},
+            )
+        )
+        await voice.transcript(transcript())
+        assert game.state.speaking and game.state.uncertain_utterance
+        await game.handle(
+            Event(
+                event_id="new",
+                session_id="voice",
+                character_id="oracle",
+                type="speech.final",
+                payload={"text": "Янтарный ключ"},
+            ),
+            audience=Audience(
+                known_ids=("a",),
+                speaker_id="a",
+                unknown_present=False,
+                verified_roles={"a": ("order",)},
+            ),
+        )
+        assert "тайник" not in str(llm.requests[-1].messages)
+
+
+async def test_changed_listeners_invalidate_embedded_voice_permissions():
+    audience = Audience(
+        known_ids=("a",),
+        speaker_id="a",
+        unknown_present=False,
+        verified_roles={"a": ("order",)},
+    )
+    voice, llm = session(audience=audience)
+    async with voice:
+        await voice.begin("one")
+        await voice.transcript(transcript(text="Янтарный ключ"))
+        await voice.flush()
+        assert "тайник" in str(llm.requests[-1].messages)
+        await voice.runtime.handle(
+            Event(
+                event_id="tick",
+                session_id="voice",
+                character_id="oracle",
+                type="tick",
+                payload={},
+            )
+        )
+        await voice.begin("two")
+        await voice.transcript(transcript("two", text="Янтарный ключ"))
+        assert "тайник" not in str(llm.requests[-1].messages)
+
+
+async def test_saturated_recognizers_still_revoke_on_new_onset():
+    release = asyncio.Event()
+
+    class Slow:
+        async def transcribe(self, stream):
+            async for frame in stream:
+                if frame.final:
+                    await release.wait()
+                    yield transcript(frame.utterance_id)
+
+    async def source():
+        for i in range(6):
+            yield MicFrame(at_s=i / 50, pcm=SOUND, pressed=i % 2 == 0)
+
+    voice, llm = session(mode="ptt")
+    voice.recognizer = Slow()
+    async with voice:
+        try:
+            await voice.listen(source())
+        finally:
+            release.set()
+        await voice.flush()
+        assert (
+            voice.health.dropped == 1 and not llm.requests and not voice.runtime.state.speaking
+        )
+
+
+async def test_stt_deadline_recovers_to_text():
+    class Stuck:
+        async def transcribe(self, stream):
+            async for f in stream:
+                if f.final:
+                    await asyncio.Event().wait()
+            yield
+
+    voice, _ = session()
+    voice.recognizer = Stuck()
+    voice.recognition_timeout = 0
+    async with voice:
+        await voice.listen(frames(*([SOUND] * 10 + [QUIET] * 30)))
+        await asyncio.wait_for(voice.flush(), 1)
+        assert voice.health.text_fallback and voice.health.stt == "failed"
+
+
+async def test_revocation_after_completed_playback_preserves_receipt():
+    class Done(FakeSink):
+        async def play(self, chunk):
+            await super().play(chunk)
+            asyncio.create_task(voice.runtime.interrupt("new turn"))
+
+    voice, _ = session(sink=Done())
+    async with voice:
+        await voice.begin("one")
+        await voice.transcript(transcript())
+        await voice.flush()
+        assert voice.runtime.output.receipts[-1].status == "segment.completed"
+
+
+async def test_independent_sink_abort_does_not_cancel_pump():
+    class Aborted(FakeSink):
+        async def play(self, chunk):
+            raise asyncio.CancelledError
+
+    voice, _ = session(sink=Aborted())
+    async with voice:
+        await voice.begin("one")
+        await voice.transcript(transcript())
+        await voice.flush()
+        assert voice.health.speaker == "failed" and voice.health.text_fallback
+        assert voice.runtime.output.receipts[-1].status == "segment.cancelled"
