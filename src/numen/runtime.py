@@ -47,6 +47,7 @@ class _Scene:
     live: CharacterState | None = None
     privacy_version: str | None = None
     active: TurnContext | None = None
+    pending: dict[str, asyncio.Future[TurnResult]] = field(default_factory=dict)
     outputs: WeakSet[OutputCoordinator] = field(default_factory=WeakSet)
     workers: set[asyncio.Task] = field(default_factory=set)
     queued_greeting: str | None = None
@@ -271,153 +272,180 @@ class Runtime:
             self.scope.session_id,
         ):
             raise ValueError("event outside runtime scope")
-        # A delayed duplicate must not interrupt a newer turn. Recheck under
-        # the writer lock in case another handle is still committing this ID.
         audience = audience.model_copy(deep=True) if audience else Audience()
-        active = self._scene.active
-        if active and active.event.event_id == event.event_id:
-            version = (self._scene.version, self._scene.interrupt)
-        else:
-            if receipt := self._receipt(event):
-                return receipt
-            # Interrupt immediately, even when another handle is generating.
+        pending = self._scene.pending
+        if existing := pending.get(event.event_id):
+            # A retry joins the original outcome, including failure. Changed
+            # listeners must still revoke speech before we wait for that turn.
+            if audience != self._scene.audience:
+                await self._scene.observe(event, audience)
+            return await asyncio.shield(existing)
+        if receipt := self._receipt(event):
+            return receipt
+
+        outcome = pending[event.event_id] = asyncio.get_running_loop().create_future()
+        try:
             version = await self._scene.observe(event, audience)
-        async with self._lock:
-            turn_id = str(uuid4())
-            try:
-                return await self._turn(event, audience, version, turn_id)
-            except BaseException:
-                await self.output.cancel(turn_id)
-                raise
+            async with self._lock:
+                result = await self._turn(event, audience, version)
+            outcome.set_result(result)
+            return result
+        except BaseException as exc:
+            outcome.set_exception(exc)
+            outcome.exception()  # Observe failures even when there were no retries.
+            raise
+        finally:
+            del pending[event.event_id]
 
     async def _turn(
-        self, event: Event, audience: Audience, version: tuple[int, int], turn_id: str
+        self, event: Event, audience: Audience, version: tuple[int, int]
     ) -> TurnResult:
-        with self.memory.transaction() if self.memory else nullcontext():
-            await self._refresh()
-            receipt = self._receipt(event)
-            if receipt:
-                return receipt
-            if not self.output.free:
-                raise BufferError("drain Runtime.actions() before sending another event")
-
-            proposals: list[str] = []
-
-            async def publish(segment: SpeechSegment):
-                if version != (self._scene.version, self._scene.interrupt):
-                    return
+        turn_id = None
+        try:
+            with self.memory.transaction() if self.memory else nullcontext():
+                await self._refresh()
+                receipt = self._receipt(event)
+                if receipt:
+                    return receipt
                 if not self.output.free:
-                    raise BufferError("output queue full")
-                action = envelope("speech.segment", segment)
-                if self.memory:
-                    self.memory.propose(self.scope, event.event_id, action, streaming=True)
-                else:
-                    self._results[event.event_id] = TurnResult(
-                        turn_id=turn_id,
-                        status="idle",
-                        state_revision=self.state.revision,
-                        action_ids=tuple(proposals),
-                    )
-                await self.output.submit(action)
+                    raise BufferError("drain Runtime.actions() before sending another event")
 
-            def envelope(kind, payload) -> ActionEnvelope:
-                action = ActionEnvelope(
-                    action_id=str(uuid4()),
-                    run_id=self._run_id,
-                    turn_id=turn_id,
-                    character_id=self.scope.character_id,
-                    sequence=len(proposals) + 1,
-                    type=kind,
-                    payload=payload,
-                )
-                proposals.append(action.action_id)
-                return action
+                turn_id = self.output.begin(self._run_id)
+                proposals: list[str] = []
 
-            audience = self.state.effective_audience(audience, event)
-            recent = tuple(self._recent) if not audience.unknown_present else ()
-            reply = ReplyStream(self._voice_id, publish, self.clock, self._scene.workers)
-            self.timings = reply.timings
-            context = TurnContext(event, audience, self.state, self.clock(), reply, recent)
-            if version != (self._scene.version, self._scene.interrupt):
-                context.preempted = True
-            self.last_node_ms.clear()
-            self._scene.active = context
-            self._writer.generating = self.memory
-            try:
-                with tracing_context(enabled=False):
-                    await self.graph.ainvoke(
-                        {"character": self.state.workflow(), "turn_id": turn_id},
-                        config={"configurable": {"thread_id": self.thread_id}},
-                        context=context,
-                        durability="exit" if self.graph.checkpointer else None,
-                    )
-            finally:
-                self._writer.generating = None
-                self._scene.active = None
-            updated = context.character
-            current = version == (self._scene.version, self._scene.interrupt)
-            if updated.status == "rejected":
-                await self.output.cancel(turn_id)
-            cues = []
-            if current and context.valid and context.buffered:
-                if len(reply.buffer) > self.output.free:
-                    raise BufferError("buffered speech exceeds available capacity")
-                for segment in reply.buffer:
+                async def publish(segment: SpeechSegment):
+                    if version != (self._scene.version, self._scene.interrupt):
+                        return
+                    if not self.output.free:
+                        raise BufferError("output queue full")
                     action = envelope("speech.segment", segment)
                     if self.memory:
-                        self.memory.propose(self.scope, event.event_id, action, streaming=False)
-                    cues.append(action)
-            if current and updated.status != "rejected" and event.type != "text.input":
-                if self.state.expression != updated.expression and self.output.free > len(cues):
-                    cues.append(
-                        envelope(
-                            "expression.set",
-                            ExpressionSet(
-                                expression=updated.expression, intensity=updated.affect.arousal
-                            ),
+                        self.memory.propose(self.scope, event.event_id, action, streaming=True)
+                    else:
+                        self._results[event.event_id] = TurnResult(
+                            turn_id=turn_id,
+                            status="idle",
+                            state_revision=self.state.revision,
+                            action_ids=tuple(proposals),
                         )
-                    )
-                target = updated.attention
-                if self.state.attention != target and self.output.free > len(cues):
-                    cues.append(
-                        envelope(
-                            "attention.look_at",
-                            LookAt(x=target.x, y=target.y, active=target.track_id is not None),
-                        )
-                    )
-            result = TurnResult(
-                turn_id=turn_id,
-                status=updated.status,
-                state_revision=updated.revision,
-                action_ids=tuple(proposals),
-            )
-            record = self._observation(event, audience)
-            if self.memory:
-                self.memory.commit_turn(
-                    self.scope, event.event_id, result, record, Disposition.snapshot(updated)
-                )
-            else:
-                self._results[event.event_id] = result
+                    await self.output.submit(action)
 
-        self.state = self._scene.live = updated
-        self._scene.privacy_version = self._privacy_version
-        for action in cues:
-            await self.output.submit(action)
-            if action.type == "speech.segment":
-                reply.mark_segment()
-        if current and context.proactive and context.valid:
-            self._scene.queued_greeting = result.turn_id
-        if (
-            current
-            and isinstance(event.payload, TextInput)
-            and event.payload.addressed
-            and not event.payload.remember
-            and audience.speaker_id
-            and Policy.allowed_visibility(audience, f"private:{audience.speaker_id}")
-        ):
-            self._recent.append(event.payload.text)
-        self._schedule_reflection(event, result)
-        return result
+                def envelope(kind, payload) -> ActionEnvelope:
+                    action = ActionEnvelope(
+                        action_id=str(uuid4()),
+                        run_id=self._run_id,
+                        turn_id=turn_id,
+                        character_id=self.scope.character_id,
+                        sequence=len(proposals) + 1,
+                        type=kind,
+                        payload=payload,
+                    )
+                    proposals.append(action.action_id)
+                    return action
+
+                audience = self.state.effective_audience(audience, event)
+                recent = tuple(self._recent) if not audience.unknown_present else ()
+                reply = ReplyStream(self._voice_id, publish, self.clock, self._scene.workers)
+                self.timings = reply.timings
+                context = TurnContext(event, audience, self.state, self.clock(), reply, recent)
+                if version != (self._scene.version, self._scene.interrupt):
+                    context.preempted = True
+                self.last_node_ms.clear()
+                self._scene.active = context
+                self._writer.generating = self.memory
+                try:
+                    with tracing_context(enabled=False):
+                        await self.graph.ainvoke(
+                            {"character": self.state.workflow(), "turn_id": turn_id},
+                            config={"configurable": {"thread_id": self.thread_id}},
+                            context=context,
+                            durability="exit" if self.graph.checkpointer else None,
+                        )
+                finally:
+                    self._writer.generating = None
+                    self._scene.active = None
+                updated = context.character
+                current = version == (self._scene.version, self._scene.interrupt)
+                if updated.status == "rejected":
+                    await self.output.cancel(turn_id)
+                cues = []
+                if current and context.valid and context.buffered:
+                    if len(reply.buffer) > self.output.free:
+                        raise BufferError("buffered speech exceeds available capacity")
+                    for segment in reply.buffer:
+                        action = envelope("speech.segment", segment)
+                        if self.memory:
+                            self.memory.propose(
+                                self.scope, event.event_id, action, streaming=False
+                            )
+                        cues.append(action)
+                if current and updated.status != "rejected" and event.type != "text.input":
+                    if self.state.expression != updated.expression and self.output.free > len(
+                        cues
+                    ):
+                        cues.append(
+                            envelope(
+                                "expression.set",
+                                ExpressionSet(
+                                    expression=updated.expression,
+                                    intensity=updated.affect.arousal,
+                                ),
+                            )
+                        )
+                    target = updated.attention
+                    if self.state.attention != target and self.output.free > len(cues):
+                        cues.append(
+                            envelope(
+                                "attention.look_at",
+                                LookAt(
+                                    x=target.x, y=target.y, active=target.track_id is not None
+                                ),
+                            )
+                        )
+                result = TurnResult(
+                    turn_id=turn_id,
+                    status=updated.status,
+                    state_revision=updated.revision,
+                    action_ids=tuple(proposals),
+                )
+                record = self._observation(event, audience)
+                if self.memory:
+                    self.memory.commit_turn(
+                        self.scope,
+                        event.event_id,
+                        result,
+                        record,
+                        Disposition.snapshot(updated),
+                    )
+                else:
+                    self._results[event.event_id] = result
+
+            self.state = self._scene.live = updated
+            self._scene.privacy_version = self._privacy_version
+            for action in cues:
+                await self.output.submit(action)
+                if action.type == "speech.segment":
+                    reply.mark_segment()
+            if current and context.proactive and context.valid:
+                self._scene.queued_greeting = result.turn_id
+            if (
+                current
+                and isinstance(event.payload, TextInput)
+                and event.payload.addressed
+                and not event.payload.remember
+                and audience.speaker_id
+                and Policy.allowed_visibility(audience, f"private:{audience.speaker_id}")
+            ):
+                self._recent.append(event.payload.text)
+            self._schedule_reflection(event, result)
+            return result
+        except BaseException:
+            if turn_id:
+                await self.output.cancel(turn_id)
+            raise
+        finally:
+            if turn_id:
+                self.output.finish(turn_id)
 
     @staticmethod
     def _observation(event: Event, audience: Audience) -> MemoryRecord | None:

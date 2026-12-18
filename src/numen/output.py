@@ -121,7 +121,21 @@ class OutputCoordinator:
         self._stops: deque[ActionEnvelope] = deque()
         self._pending: dict[str, _Pending] = {}
         self._sequence: dict[str, int] = {}
-        self._cancelled: deque[str] = deque(maxlen=capacity * 2)
+        self._producer: tuple[str, str] | None = None
+
+    def begin(self, run_id: str) -> str:
+        """Only the serialized producer may open a new, never reused turn."""
+        if self._producer is not None:
+            raise RuntimeError("another turn is producing output")
+        turn = str(uuid4())
+        self._producer = (run_id, turn)
+        self._sequence[turn] = 0
+        return turn
+
+    def finish(self, turn_id: str) -> None:
+        if self._producer and self._producer[1] == turn_id:
+            self._producer = None
+            self._forget_if_idle(turn_id)
 
     @property
     def receipts(self) -> tuple[DeliveryAck, ...]:
@@ -134,17 +148,19 @@ class OutputCoordinator:
 
     async def submit(self, action: ActionEnvelope) -> None:
         turn = action.turn_id
-        if turn in self._cancelled:
+        if (action.run_id, turn) != self._producer:
+            return
+        if action.sequence <= self._sequence[turn]:
             return
         if not self.free:
             raise BufferError("output queue full")
-        if action.sequence <= self._sequence.get(turn, 0):
-            raise ValueError("out of order action")
         self._sequence[turn] = action.sequence
         self._queue.append(action)
         self.ready.set()
 
     def _forget_if_idle(self, turn: str) -> None:
+        if self._producer and self._producer[1] == turn:
+            return
         if not any(a.turn_id == turn for a in self._queue) and not any(
             p.turn_id == turn for p in self._pending.values()
         ):
@@ -168,9 +184,9 @@ class OutputCoordinator:
         return action
 
     async def cancel(self, turn_id: str) -> None:
-        if turn_id in self._cancelled:
+        if turn_id not in self._sequence:
             return
-        self._cancelled.append(turn_id)
+        self.finish(turn_id)
         self._queue = deque(a for a in self._queue if a.turn_id != turn_id)
         sequence = self._sequence.pop(turn_id, 0)
         for item in self._pending.values():

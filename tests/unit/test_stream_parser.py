@@ -44,9 +44,10 @@ async def test_coordinator_is_bounded_and_rejects_late_actions_and_bad_ranges():
     from numen.output import OutputCoordinator
 
     output = OutputCoordinator(capacity=1)
+    turn = output.begin("r")
     action = ActionEnvelope(
         action_id="a",
-        turn_id="t",
+        turn_id=turn,
         run_id="r",
         sequence=1,
         character_id="c",
@@ -59,12 +60,12 @@ async def test_coordinator_is_bounded_and_rejects_late_actions_and_bad_ranges():
         await output.submit(late)
     assert output.pop() == action
     invalid = DeliveryAck(
-        turn_id="t", action_id="a", status="segment.cancelled", delivered_end=4
+        turn_id=turn, action_id="a", status="segment.cancelled", delivered_end=4
     )
     with pytest.raises(ValueError):
         await output.ack(invalid)
-    await output.cancel("t")
-    await output.cancel("t")
+    await output.cancel(turn)
+    await output.cancel(turn)
     await output.submit(late)
     assert output.pop().type == "speech.cancel"
     assert output.pop() is None

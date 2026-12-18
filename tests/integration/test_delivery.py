@@ -404,3 +404,67 @@ async def test_http_stream_closes_on_runtime_interrupt():
     await asyncio.wait_for(closed.wait(), 3)
     await asyncio.wait_for(task, 3)
     assert [a.type async for a in game.actions()] == ["speech.cancel"]
+
+
+@pytest.mark.parametrize("completed", [True, False])
+async def test_coordinator_never_readmits_old_speech(completed):
+    game = Runtime(ORACLE, FakeLLM([LLMChunk(text="First.")]), session_id="game", capacity=1)
+    await game.handle(line())
+    action = await anext(game.actions())
+    if completed:
+        await game.output.ack(ack(action))
+        await game.interrupt("stop")
+    else:
+        await game.output.cancel(action.turn_id)
+        assert game.output.pop().type == "speech.cancel"
+        await game.output.ack(ack(action, "segment.cancelled"))
+        await game.output.cancel("t2")
+        await game.output.cancel("t3")
+        action = action.model_copy(update={"sequence": 2, "action_id": "late"})
+    await game.output.submit(action)
+    assert game.output.pop() is None
+
+
+async def test_coordinator_rejects_previous_run_after_restart(tmp_path):
+    path = tmp_path / "game.sqlite"
+    llm = FakeLLM([LLMChunk(text="Hello.")])
+    async with Runtime.open(ORACLE, llm, session_id="game", db_path=path) as game:
+        await game.handle(line())
+        old = await anext(game.actions())
+        await game.output.ack(ack(old))
+    async with Runtime.open(ORACLE, llm, session_id="game", db_path=path) as restarted:
+        await restarted.output.submit(old)
+        assert not [a async for a in restarted.actions()]
+
+
+@pytest.mark.parametrize("failed", [True, False])
+async def test_inflight_duplicate_with_changed_audience_never_inherits_recent_dialogue(failed):
+    ready, release = asyncio.Event(), asyncio.Event()
+    requests = []
+
+    class Provider:
+        async def stream(self, request):
+            requests.append(request)
+            if len(requests) == 2:
+                ready.set()
+                await release.wait()
+                if failed:
+                    raise RuntimeError("stopped")
+            yield LLMChunk(text="Personal." if len(requests) > 1 else "Hi.")
+
+    game = Runtime(ORACLE, Provider(), session_id="game")
+    await game.handle(line("Only for A."), audience=ORDER)
+    await game.output.ack(ack(await anext(game.actions())))
+    other = Audience(known_ids=("b",), speaker_id="b", unknown_present=False)
+    repeat = line("Repeat?", event_id="two")
+    first = asyncio.create_task(game.handle(repeat, audience=ORDER))
+    await asyncio.wait_for(ready.wait(), 3)
+    second = asyncio.create_task(game.handle(repeat, audience=other))
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(first, second, return_exceptions=True)
+    assert len(requests) == 2
+    assert not [a async for a in game.actions()]
+    assert results[0] == results[1]
+    await game.handle(line("Another?", event_id="three"), audience=other)
+    assert "Only for A." not in str(requests[-1].messages)
