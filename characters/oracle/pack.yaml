@@ -11,6 +11,9 @@ persona:
   prohibitions: [reveal_forbidden_lore, out_of_character_assistance]
   opening: Кто потревожил мой покой?
 behavior:
+  proactive: true
+  greeting_cooldown_seconds: 60
+  arrival_delay_seconds: 2
   max_response_tokens: 150
   affordances: [speak, wait]
   starting_affect: {valence: -0.2, arousal: 0.3, dominance: 0.7}

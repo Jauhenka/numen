@@ -1,0 +1,7 @@
+{"at_s":0,"event_id":"arrive","type":"presence.entered","payload":{"track_id":"near","participant_id":"a","x":0.5},"audience":{"known_ids":["a"],"unknown_present":false}}
+{"at_s":2,"event_id":"greeting","type":"tick","payload":{},"audience":{"known_ids":["a"],"unknown_present":false}}
+{"at_s":4,"event_id":"listen","type":"speech.started","payload":{"track_id":"near"},"audience":{"known_ids":["a"],"speaker_id":"a","unknown_present":false}}
+{"at_s":6,"event_id":"promise","type":"speech.final","payload":{"text":"Я обещаю вернуть лунный камень.","remember":true},"audience":{"known_ids":["a"],"speaker_id":"a","unknown_present":false},"defer_output":true}
+{"at_s":6.1,"event_id":"interrupt","type":"speech.started","payload":{"track_id":"near"},"audience":{"known_ids":["a"],"speaker_id":"a","unknown_present":false}}
+{"at_s":8,"event_id":"question","type":"speech.final","payload":{"text":"Ты слышишь меня?"},"audience":{"known_ids":["a"],"speaker_id":"a","unknown_present":false}}
+{"at_s":10,"event_id":"leave","type":"presence.left","payload":{"track_id":"near"}}

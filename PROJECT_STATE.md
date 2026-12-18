@@ -1,6 +1,65 @@
 # Numen project state
 
-**Task 2 · Scoped knowledge and durable memory** is the current slice on `numen-task-2`. Task 3 has not started. See the [README](README.md) for the runnable demo.
+**Task 3 · Affect, attention, proactive behavior and reflection** is the current slice on `numen-task-3`. Task 4 has not started. See the [README](README.md) for CLI and event examples.
+
+## Implemented through Task 3
+
+- The existing graph now advances bounded valence, arousal and dominance on semantic inputs. The pack baseline stays fixed. Mood changes slowly and short reactions settle toward it. The prompt includes simulated affect. Independent semantic `expression.set` and `attention.look_at` proposals carry intensity and normalized gaze without any device dependency.
+- [Attention](src/numen/state.py) prioritizes the current speaking track, then confidence, the previous target and horizontal proximity to center. It moves halfway toward the target per update with a small deadband. Tracks below 0.6 confidence are ineligible. A track can narrow access, never grant a player identity. Unknown presence cannot overwrite the last known speaker. No live tracks, speaker IDs or coordinates enter LangGraph checkpoints.
+- A configurable stable arrival can trigger one brief greeting in an occupied encounter. Both packs use a two-second delay and 60-second cooldown. The oracle opts in, the radio operator opts out. Direct engagement suppresses another greeting. No proactive output during speech, pause, empty occupancy or cooldown. One replaceable provider call per speaking turn. Greeting context excludes personal data. Pending replies are invalidated on audience or interruption changes. Cooperative in-flight greetings yield to speech.
+- [Reflection](src/numen/reflection.py) consolidates explicit game observations into private relationship snapshots with the original event ID. Kept promises add 0.1 trust and 0.05 respect. Broken promises subtract 0.2 trust and 0.1 respect. Trust clamps to [−1, 1] and respect to [0, 1]. Dialogue, including a remembered promise, cannot certify an outcome. No model is called for consolidation.
+- The [CLI replay](examples/encounter.jsonl) simulates a complete encounter. The text CLI, scoped memories, receipt deduplication, session management and two replaceable packs from earlier slices remain available.
+
+## Architecture and limitations
+
+1. LangGraph still runs ingest, decide, optional generate and validate. The injected monotonic clock drives event processing. `update_affect` uses exponential decay with a 30-second time constant. Mood uses one tenth of the cue and a 300-second time constant. These are design choices for simulation, with no hardware or psychological calibration. The optional asyncio timer coalesces busy periods and emits semantic ticks only. Real-time capture, rendering and playback remain outside the graph.
+2. The optional SQLite domain store adds a dispositions table to existing Task 2 files. Each turn atomically commits mood, affect, paused state and remaining greeting cooldown alongside its receipt. A restart conservatively resumes the saved remaining cooldown without counting downtime. Re-establish occupancy after restart. Reset removes dispositions. Subject deletion retains character-level mood but invalidates live identity, dialogue, proposals and scoped checkpoints on refresh. Session export reports memories and revisions. It is not a full database backup.
+3. Reflection runs only with durable storage. A pending source may be superseded by newer work. Apply checks session, character, latest receipt, turn ID, revision, source existence, provenance, eligibility and previous observation time under the writer lock. It rejects stale, duplicate, deleted and fabricated claim-based updates. `auto_reflect=False` permits manual scheduling with `await runtime.apply_reflection(proposal, expected_revision)`. `flush_reflection()` waits for scheduled work. This is a narrow rule-based consolidation, without free-form summaries or autonomous plans.
+4. One trusted operator, process and event loop per live game. Identity bindings, pause and game outcomes are supplied by the adapter. No authentication, encryption, camera recognition or microphone input. Use fictional data. Encounter tracking is bounded to 32 tracks. Overflow restricts retrieval to public context for the rest of the live scene until restart. One current speaking track is modeled. The single writer still spans generation. At capacity, speech takes priority over optional cues. Drain output regularly.
+5. The mock follows its script. Interruption here discards undrained proposals and can cancel a cooperative greeting. There are no playback receipts, real audio interruption, model server, renderer or hardware measurements. Noncooperative providers, incremental streaming and delivery reconciliation remain Task 4 work. Full offline traffic audit, target hardware benchmarks, field testing and project licensing remain pending.
+
+## Task 3 verification
+
+Local macOS ARM64 with CPython 3.12.14 and LangGraph 1.3.5. No new dependencies, paid services or hardware. The original 74 tests and Ruff passed at `ab3ac7f` after `.tools/bin/uv sync --offline --locked --cache-dir .uv-cache --extra test` and `source .venv/bin/activate`.
+
+| Command | Observed result |
+| --- | --- |
+| `pytest -q tests/unit/test_affect.py tests/integration/test_proactivity.py` | Initially missing Affect and should_initiate. Then four unit passes and 12 integration failures before runtime wiring. Final 29 passes including all seven named scenarios. |
+| `pytest -q tests/integration/test_cli.py -k semantic --tb=short` | Initially rejected the replay command. Passed after CLI implementation. |
+| `pytest -q && ruff check . && ruff format --check src tests` | 104 passed. Lint and formatting clean. |
+
+Additional red-to-green regressions covered a slow greeting blocking speech, an idle timer writing empty turns, stale queued output, mismatched and low-confidence tracks, overflow, invalid typed payloads and an uncertain relationship seeding a new snapshot. Fake clocks and synchronized scripted providers exercise behavior without timing claims.
+
+### Manual replay
+
+```sh
+D=$(mktemp -d "$TMPDIR/numen-t3.XXXXXX")
+numen validate-character characters/oracle
+numen validate-character characters/radio_operator
+numen replay examples/encounter.jsonl --character characters/oracle --session winter --db "$D/game.sqlite" | tee "$D/trace.jsonl"
+numen session export --db "$D/game.sqlite" --session winter
+numen replay examples/encounter.jsonl --character characters/radio_operator --session winter --db "$D/game.sqlite" > "$D/radio.jsonl"
+```
+
+Both packs validated. Both traces showed revisions 1–7. Only the oracle proposed speech on the two-second tick. The six-second promise reply stayed queued. At 6.1 simulated seconds the interruption produced listening and no stale speech. Both traces ended idle with no target. The oracle export contained one private player claim and no relationship. These timestamps come from the fixture.
+
+## Continue development
+
+1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and the [plan](2026-12-18-numen-implementation-plan.en.md). Activate the locked environment and rerun the test and lint command above.
+2. Begin Task 4 only when requested. Start with the named parser and delivery tests. Preserve the audience checks, minimal checkpoints and semantic interruption boundary. Verify an actual local server before claiming compatibility. Keep device tests opt-in.
+3. Smoke-test each slice, document evidence and limitations here, and commit verified work.
+
+| Pending task | Goal |
+| --- | --- |
+| 4 | Local streaming inference and cancellable delivery |
+| 5 | Voice and interruption |
+| 6 | Consent-scoped vision and identity |
+| 7 | Replaceable digital presentation |
+| 8 | Organizer controls, permitted game actions and reliability |
+| 9 | Replay evaluation, license inventory and field validation |
+
+## Historical Task 2 record
+
 
 ## Implemented through Task 2
 
@@ -66,22 +125,6 @@ numen session export --db "$DB" --session game
 ```
 
 The first export had zero memories and revision 4. The second had zero memories and no revisions. These are functional checks only. No performance or hardware result is claimed.
-
-## Continue development
-
-1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and the [implementation plan](2026-12-18-numen-implementation-plan.en.md). Use `uv sync --locked --extra test`, activate the environment and repeat the full test and lint command.
-2. Start Task 3 only when requested. Write its named tests in `tests/unit/test_affect.py` and `tests/integration/test_proactivity.py` and confirm failures. Use a fake clock. Keep affect and reflection updates version-safe and preserve the Task 2 access boundary.
-3. Run targeted and full suites, smoke-test the increment, record evidence and limitations here, and commit verified changes.
-
-| Pending task | Goal |
-| --- | --- |
-| 3 | Affect, attention, initiative and reflection |
-| 4 | Local streaming inference and cancellable delivery |
-| 5 | Voice and interruption |
-| 6 | Consent-scoped vision and identity |
-| 7 | Replaceable digital presentation |
-| 8 | Organizer controls, permitted game actions and reliability |
-| 9 | Replay, evaluation, license inventory and field validation |
 
 ## Historical Task 1 verification
 

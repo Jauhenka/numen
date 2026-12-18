@@ -30,6 +30,35 @@ printf 'Кто здесь?\nСлушаю.\n' | numen run --character characters/
 Оракул> Ты просишь ответа. А чем скрепишь своё слово?
 ```
 
+## Replay a live encounter
+
+```sh
+numen replay examples/encounter.jsonl --character characters/oracle
+numen replay examples/encounter.jsonl --character characters/radio_operator
+```
+
+The [seven-event fixture](examples/encounter.jsonl) runs without devices, a model server or real-time waits. Compare the `tick` at two simulated seconds. The oracle initiates a greeting. The radio operator waits. At six seconds, `defer_output` leaves the reply to a spoken promise in the queue. The next `speech.started` interrupts it. Check that the interruption row contains no `speech.segment`. Departure clears the attention target.
+
+Each JSON output row contains the event type, simulated time, state revision, affect, expression, attention target, proposal count and drained action types. These are semantic actions. The demo plays no audio. Pass `--db PATH --session ID` to retain the promise and disposition. Use a fresh session for each replay because input IDs are stable and duplicates are ignored.
+
+Replay files are trusted game fixtures. Each line supplies `at_s` (nondecreasing seconds from 0 through 86400), `event_id`, `type`, `payload` and an optional trusted `audience`. The fixture clock starts at midnight UTC on 2026-12-18. Missing audience data means unknown. Keep real player data out of fixtures.
+
+| Input | Payload and behavior |
+| --- | --- |
+| `presence.entered` | A temporary `track_id`, optional normalized `x` and `y` from −1 to 1, `confidence` from 0 to 1, and optional organizer-verified `participant_id`. |
+| `attention.changed`, `presence.left` | Update an existing track's normalized position and confidence, or remove a track by ID. |
+| `speech.started`, `speech.final` | Start listening with an optional `track_id`. Final input accepts `text`, `addressed` and `remember` like typed input. |
+| `tick` | Empty object. Advance decay, gaze and the greeting decision using the injected monotonic clock. |
+| `gm.command` | The trusted `command` is `pause` or `resume`. Pausing gates generation and discards queued proposals. |
+| `world.changed` | A trusted `subject_id` and `outcome` of `promise.kept` or `promise.broken`. With a database, the game observation can produce a private relationship snapshot. Saying these words in dialogue cannot change trust. |
+
+The pack's `behavior.proactive` switch enables greetings. The oracle waits for two seconds of stable occupancy, greets once per encounter, and enforces at least 60 seconds between greetings. A direct exchange counts as engagement. Configure `arrival_delay_seconds` and `greeting_cooldown_seconds` in the pack. The same graph handles direct dialogue and proactive greetings. Greetings omit dialogue history and private memories.
+
+For an embedded runtime, schedule `runtime.run_timer(stop_event)` on the same asyncio loop as `handle`. Drain actions separately, set the stop event and await the timer before closing. It skips busy turns, full queues and settled empty scenes. Replay drives ticks explicitly. The basic `run` command remains a typed terminal.
+
+Use `await runtime.flush_reflection()` when a replay or test needs a deterministic boundary. Reflection is a bounded, low-priority rule for game-confirmed outcomes. It can skip work when a newer turn takes priority. No extra inference is involved.
+
+
 ## Remember a promise across restarts
 
 Storage is opt-in. The following example creates a private temporary directory, starts the oracle twice and shows the organizer's session export.
@@ -84,28 +113,29 @@ The [Pydantic models](src/numen/config.py) define the supported subset of the sp
 
 ```mermaid
 flowchart LR
-    A[Text CLI] --> B[Runtime scope and duplicate check]
+    A[Text or semantic events] --> B[Runtime scope and duplicate check]
     B --> C
     subgraph LangGraph
-        C[Ingest] --> D{Decide}
+        C[Ingest and update affect] --> D{Decide}
         D -->|Addressed and allowed| E[Filter context and generate]
         D -->|Idle| F[Validate]
         E --> F
     end
     F --> G[Commit state before queuing output]
-    G --> H[Terminal]
+    G --> H[Terminal or semantic adapter]
+    G -.-> I[Version-checked reflection]
 ```
 
 - Create one `Runtime(character, provider, session_id=...)` per session and character. Call `await runtime.handle(event)` with a version 1 [Event](src/numen/contracts.py). Give each new event a unique ID. A `text.input` payload takes `text` and an optional `addressed` flag that defaults to true. A `tick` takes an empty object.
 - Each new accepted event advances the state revision once. The result includes turn ID, revision, status and action IDs. Repeating an ID returns the original receipt without enqueuing anything. Status is `idle`, `rejected` or `proposed`. A proposal makes no claim about delivery.
-- Drain pending output with `async for action in runtime.actions()` after handling input. The iterator finishes when empty. The runtime emits at most one `speech.segment` per turn, with sequence 1, text and a voice ID. The terminal displays text for both packs. Drain before the 64-action queue fills or the next new event raises `BufferError` and can be retried.
+- Drain pending output with `async for action in runtime.actions()` after handling input. The iterator finishes when empty. The runtime emits at most one `speech.segment` per turn, with sequence 1, text and a voice ID. Optional expression and gaze actions follow in sequence. The terminal displays text for both packs. Drain before the 64-action queue fills or the next new event raises `BufferError` and can be retried.
 - A replacement [LLMProvider](src/numen/providers/llm.py) yields text or inert directive fragments. Requests carry run and turn IDs, persona instructions, a separate user message, allowed intentions and the pack's token budget. The graph buffers at most 1,024 characters of output and rejects invalid replies. The mock has no tokenizer. Voice selection and display stay outside the graph.
 - Inspect the latest node durations with `runtime.last_node_ms` or export Mermaid source with `runtime.graph.get_graph().draw_mermaid()`. Tracing is disabled for runtime turns.
 
 ## Verify
 
 ```sh
-pytest -q tests/integration/test_scoped_memory.py tests/unit/test_policy.py
+pytest -q tests/unit/test_affect.py tests/integration/test_proactivity.py
 pytest -q && ruff check .
 ```
 

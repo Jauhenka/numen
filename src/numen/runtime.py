@@ -1,11 +1,12 @@
-"""Serialized turns with optional local SQLite persistence."""
+"""Serialized cognitive turns, volatile encounter state and low-priority reflection."""
 
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Self
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -14,32 +15,66 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langsmith import tracing_context
 
 from .config import CharacterDefinition
-from .contracts import ActionEnvelope, Event, SpeechSegment, TextInput, TurnResult
+from .contracts import (
+    ActionEnvelope,
+    Control,
+    Event,
+    ExpressionSet,
+    LookAt,
+    Outcome,
+    Position,
+    SpeechSegment,
+    TextInput,
+    TurnResult,
+)
 from .graph import GraphDeps, build_graph
 from .memory import MemoryRecord, MemoryRepository, MemoryScope
 from .policy import Audience, Policy
 from .providers.llm import LLMProvider
-from .state import CharacterState, TurnContext
-
-# SQLite permits one writer. Share that turn lock across handles on this event loop.
-_writers: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path], asyncio.Lock] = (
-    WeakValueDictionary()
-)
+from .reflection import ReflectionProposal, consolidate
+from .state import CharacterState, Disposition, TurnContext
 
 
 @dataclass
-class _Listeners:
+class _Scene:
+    """Shared by handles for one live character. No participant data survives restart."""
+
     audience: Audience = field(default_factory=Audience)
     version: int = 0
+    interrupt: int = 0
+    live: CharacterState | None = None
+    privacy_version: str | None = None
+    active_tick: TurnContext | None = None
+    queued_greeting: str | None = None
 
-    def observe(self, audience: Audience) -> int:
-        if self.audience != audience:
+    def observe(self, event: Event, audience: Audience) -> tuple[int, int]:
+        changed = self.audience != audience
+        if changed:
             self.audience = audience
             self.version += 1
-        return self.version
+        if (
+            changed
+            or event.type in {"speech.started", "presence.left", "presence.entered"}
+            or isinstance(event.payload, Position)
+            and event.payload.confidence < 0.6
+            or isinstance(event.payload, Control)
+            and event.payload.command == "pause"
+            or (self.active_tick or self.queued_greeting)
+            and isinstance(event.payload, TextInput)
+        ):
+            self.interrupt += 1
+            self.queued_greeting = None
+            if self.active_tick:
+                self.active_tick.preempted = True
+                if self.active_tick.greeting_task:
+                    self.active_tick.greeting_task.cancel()
+        return self.version, self.interrupt
 
 
-_listeners: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path, str], _Listeners] = (
+_writers: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path], asyncio.Lock] = (
+    WeakValueDictionary()
+)
+_scenes: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Path, str], _Scene] = (
     WeakValueDictionary()
 )
 
@@ -54,15 +89,28 @@ class Runtime:
         *,
         session_id: str,
         db_path: Path | None = None,
+        clock: Callable[[], float] = monotonic,
+        auto_reflect: bool = True,
     ) -> AsyncIterator[Self]:
         if db_path is None:
-            yield cls(character, llm, session_id=session_id)
+            yield cls(character, llm, session_id=session_id, clock=clock)
             return
         with MemoryRepository(db_path) as memory:
             async with AsyncSqliteSaver.from_conn_string(str(memory.checkpoint_path)) as saver:
-                yield cls(
-                    character, llm, session_id=session_id, memory=memory, checkpointer=saver
+                runtime = cls(
+                    character,
+                    llm,
+                    session_id=session_id,
+                    memory=memory,
+                    checkpointer=saver,
+                    clock=clock,
+                    auto_reflect=auto_reflect,
                 )
+                try:
+                    yield runtime
+                finally:
+                    await runtime.flush_reflection()
+                    runtime._scene = _Scene()
 
     def __init__(
         self,
@@ -73,33 +121,44 @@ class Runtime:
         capacity: int = 64,
         memory: MemoryRepository | None = None,
         checkpointer: AsyncSqliteSaver | None = None,
+        clock: Callable[[], float] = monotonic,
+        auto_reflect: bool = True,
     ):
         if capacity < 1:
             raise ValueError("capacity must be positive")
         self.scope = MemoryScope(session_id=session_id, character_id=character.id)
         self.thread_id = self.scope.thread_id
         self.memory = memory
+        self.clock = clock
+        self._behavior = character.behavior
         self._run_id = str(uuid4())
-        self.state = self._restore()
         self.last_node_ms: dict[str, float] = {}
         self.graph = build_graph(
             GraphDeps(character, llm, self.last_node_ms, memory, checkpointer)
         )
         self._voice_id = character.presentation.voice_id
         self._lock = asyncio.Lock()
-        self._listeners = _Listeners()
+        self._scene = _Scene()
         if memory:
             key = (asyncio.get_running_loop(), memory.path)
             self._lock = _writers.setdefault(key, self._lock)
-            self._listeners = _listeners.setdefault((*key, self.thread_id), self._listeners)
+            self._scene = _scenes.setdefault((*key, self.thread_id), self._scene)
         self._results: dict[str, TurnResult] = {}
         self._outbox: deque[ActionEnvelope] = deque(maxlen=capacity)
-        self._audience_version = self._listeners.version
         self._recent: deque[str] = deque(maxlen=4)
+        self._audience_version = self._scene.version
+        self._interrupt = self._scene.interrupt
         self._privacy_version = memory.privacy_version(session_id) if memory else None
+        self.state = self._restore()
+        self._auto_reflect = auto_reflect
+        self.pending_reflection: ReflectionProposal | None = None
+        self._worker: asyncio.Task | None = None
 
     def _restore(self) -> CharacterState:
         latest = self.memory.latest(self.scope) if self.memory else None
+        saved = self.memory.disposition(self.scope) if self.memory else None
+        baseline = self._behavior.starting_affect
+        now = self.clock()
         return CharacterState(
             character_id=self.scope.character_id,
             session_id=self.scope.session_id,
@@ -107,21 +166,73 @@ class Runtime:
             revision=latest.state_revision if latest else 0,
             turn_id=latest.turn_id if latest else None,
             status=latest.status if latest else "idle",
+            baseline=baseline,
+            mood=saved.mood if saved else baseline,
+            affect=saved.affect if saved else baseline,
+            paused=saved.paused if saved else False,
+            proactive=self._behavior.proactive,
+            cooldown_s=self._behavior.greeting_cooldown_seconds,
+            stable_s=self._behavior.arrival_delay_seconds,
+            updated_at=now,
+            next_greeting=now + (saved.cooldown_remaining if saved else 0),
         )
 
     def _refresh(self) -> None:
-        invalidate = self._listeners.version != self._audience_version
+        invalidate = self._scene.version != self._audience_version
         if self.memory:
             version = self.memory.privacy_version(self.scope.session_id)
-            current = self._restore()
-            if version != self._privacy_version or current.turn_id != self.state.turn_id:
+            latest = self.memory.latest(self.scope)
+            live = self._scene.live
+            turn = latest.turn_id if latest else None
+            if version != self._privacy_version or turn != self.state.turn_id:
                 invalidate = True
+                self.state = self._restore()
+            if live and live.turn_id == turn and self._scene.privacy_version == version:
+                self.state = live.model_copy(update={"run_id": self._run_id})
             self._privacy_version = version
-            self.state = current
-        if invalidate:
+        if invalidate or self._interrupt != self._scene.interrupt:
             self._outbox.clear()
+        if invalidate:
             self._recent.clear()
-        self._audience_version = self._listeners.version
+        self._audience_version = self._scene.version
+        self._interrupt = self._scene.interrupt
+
+    async def run_timer(
+        self,
+        stop: asyncio.Event,
+        *,
+        interval_s: float = 1.0,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        """Coalesce idle work. Never queue timer tasks behind an active turn."""
+        if not 0.1 <= interval_s <= 60:
+            raise ValueError("timer interval must be between 0.1 and 60 seconds")
+        while not stop.is_set():
+            await sleep(interval_s)
+            if stop.is_set():
+                return
+            if self._lock.locked() or len(self._outbox) == self._outbox.maxlen:
+                continue
+            state = self._scene.live or self.state
+            if (
+                not state.tracks
+                and state.expression == "idle"
+                and state.baseline == state.affect == state.mood
+            ):
+                continue
+            tick = Event(
+                event_id=str(uuid4()),
+                session_id=self.scope.session_id,
+                character_id=self.scope.character_id,
+                type="tick",
+                payload={},
+            )
+            await self.handle(tick, audience=self._scene.audience)
+
+    def _receipt(self, event: Event) -> TurnResult | None:
+        if self.memory:
+            return self.memory.receipt(self.scope, event.event_id)
+        return self._results.get(event.event_id)
 
     async def handle(self, event: Event, *, audience: Audience | None = None) -> TurnResult:
         if (event.character_id, event.session_id) != (
@@ -129,102 +240,186 @@ class Runtime:
             self.scope.session_id,
         ):
             raise ValueError("event outside runtime scope")
-        # Invalidate prior proposals on arrival, before waiting behind an active
-        # provider. Versions also catch a change away and back to the same listener.
+        # A delayed duplicate must not interrupt a newer turn. Recheck under
+        # the writer lock in case another handle is still committing this ID.
+        if receipt := self._receipt(event):
+            return receipt
         audience = audience.model_copy(deep=True) if audience else Audience()
-        version = self._listeners.observe(audience)
+        # Interrupt queued proposals immediately, even when another handle is generating.
+        version = self._scene.observe(event, audience)
         async with self._lock:
             with self.memory.transaction() if self.memory else nullcontext():
                 self._refresh()
-                if self.memory:
-                    receipt = self.memory.receipt(self.scope, event.event_id)
-                else:
-                    receipt = self._results.get(event.event_id)
+                receipt = self._receipt(event)
                 if receipt:
                     return receipt
                 if len(self._outbox) == self._outbox.maxlen:
                     raise BufferError("drain Runtime.actions() before sending another event")
 
-                turn_id = str(uuid4())
+                audience = self.state.effective_audience(audience)
+                recent = tuple(self._recent) if not audience.unknown_present else ()
+                context = TurnContext(event, audience, self.state, self.clock(), recent)
+                if event.type == "tick" and version != (
+                    self._scene.version,
+                    self._scene.interrupt,
+                ):
+                    context.preempted = True
                 self.last_node_ms.clear()
-                context = TurnContext(
-                    event,
-                    audience,
-                    tuple(self._recent) if version == self._listeners.version else (),
-                )
-                with tracing_context(enabled=False):
-                    output = await self.graph.ainvoke(
-                        {"character": self.state.model_dump(), "turn_id": turn_id},
-                        config={"configurable": {"thread_id": self.thread_id}},
-                        context=context,
-                        durability="exit" if self.graph.checkpointer else None,
-                    )
-                updated = CharacterState.model_validate(output["character"])
-                action = None
-                if context.approved_text and version == self._listeners.version:
-                    action = ActionEnvelope(
-                        action_id=str(uuid4()),
-                        run_id=updated.run_id,
-                        turn_id=turn_id,
-                        character_id=updated.character_id,
-                        sequence=1,
-                        type="speech.segment",
-                        payload=SpeechSegment(
-                            text=context.approved_text, voice_id=self._voice_id
-                        ),
-                    )
+                self._scene.active_tick = context if event.type == "tick" else None
+                try:
+                    with tracing_context(enabled=False):
+                        await self.graph.ainvoke(
+                            {"character": self.state.workflow(), "turn_id": str(uuid4())},
+                            config={"configurable": {"thread_id": self.thread_id}},
+                            context=context,
+                            durability="exit" if self.graph.checkpointer else None,
+                        )
+                finally:
+                    self._scene.active_tick = None
+                updated = context.character
+                current = version == (self._scene.version, self._scene.interrupt)
+                actions = self._actions(context) if current else []
                 result = TurnResult(
-                    turn_id=turn_id,
+                    turn_id=updated.turn_id,
                     status=updated.status,
                     state_revision=updated.revision,
-                    action_ids=(action.action_id,) if action else (),
+                    action_ids=tuple(a.action_id for a in actions),
                 )
-                private_input = self._private_input(event, audience)
+                record = self._observation(event, audience)
                 if self.memory:
-                    claim = None
-                    if private_input and private_input.remember and audience.speaker_id:
-                        claim = self._claim(event, private_input, audience.speaker_id)
-                    self.memory.commit_turn(self.scope, event.event_id, result, claim)
+                    self.memory.commit_turn(
+                        self.scope,
+                        event.event_id,
+                        result,
+                        record,
+                        Disposition.snapshot(updated),
+                    )
                 else:
                     self._results[event.event_id] = result
 
-            # Do not expose proposals until the domain transaction commits.
-            self.state = updated
+            self.state = self._scene.live = updated
+            self._scene.privacy_version = self._privacy_version
+            self._outbox.extend(actions)
+            if current and context.proactive and context.approved_text:
+                self._scene.queued_greeting = result.turn_id
             if (
-                private_input
-                and not private_input.remember
-                and version == self._listeners.version
+                current
+                and isinstance(event.payload, TextInput)
+                and event.payload.addressed
+                and not event.payload.remember
+                and audience.speaker_id
+                and Policy.allowed_visibility(audience, f"private:{audience.speaker_id}")
             ):
-                self._recent.append(private_input.text)
-            if action:
-                self._outbox.append(action)
+                self._recent.append(event.payload.text)
+            self._schedule_reflection(event, result)
             return result
 
-    @staticmethod
-    def _private_input(event: Event, audience: Audience) -> TextInput | None:
-        payload, owner = event.payload, audience.speaker_id
-        if (
-            isinstance(payload, TextInput)
-            and payload.addressed
-            and owner
-            and Policy.allowed_visibility(audience, f"private:{owner}")
-        ):
-            return payload
-        return None
+    def _actions(self, context: TurnContext) -> list[ActionEnvelope]:
+        current = context.character
+        outputs = []
+        if context.approved_text:
+            outputs.append(
+                (
+                    "speech.segment",
+                    SpeechSegment(text=context.approved_text, voice_id=self._voice_id),
+                )
+            )
+        if context.event.type != "text.input":
+            if self.state.expression != current.expression:
+                outputs.append(
+                    (
+                        "expression.set",
+                        ExpressionSet(
+                            expression=current.expression, intensity=current.affect.arousal
+                        ),
+                    )
+                )
+            target = current.attention
+            if self.state.attention != target:
+                outputs.append(
+                    (
+                        "attention.look_at",
+                        LookAt(x=target.x, y=target.y, active=target.track_id is not None),
+                    )
+                )
+        free = self._outbox.maxlen - len(self._outbox)
+        return [
+            ActionEnvelope(
+                action_id=str(uuid4()),
+                run_id=current.run_id,
+                turn_id=current.turn_id,
+                character_id=current.character_id,
+                sequence=i,
+                type=kind,
+                payload=payload,
+            )
+            for i, (kind, payload) in enumerate(outputs[:free], 1)
+        ]
 
     @staticmethod
-    def _claim(event: Event, payload: TextInput, owner: str) -> MemoryRecord:
+    def _observation(event: Event, audience: Audience) -> MemoryRecord | None:
+        payload = event.payload
+        if isinstance(payload, Outcome):
+            owner = payload.subject_id
+            text, kind, origin = payload.outcome, "observation", "game"
+        elif (
+            isinstance(payload, TextInput)
+            and payload.addressed
+            and payload.remember
+            and audience.speaker_id
+            and Policy.allowed_visibility(audience, f"private:{audience.speaker_id}")
+        ):
+            owner = audience.speaker_id
+            text, kind, origin = payload.text, "player_claim", "player"
+        else:
+            return None
         return MemoryRecord(
             session_id=event.session_id,
             character_id=event.character_id,
             subject_ids=(owner,),
             source_event_id=event.event_id,
-            text=payload.text,
+            text=text,
             observed_at=event.observed_at,
-            kind="player_claim",
-            provenance="player",
+            kind=kind,
+            provenance=origin,
             visibility=f"private:{owner}",
         )
+
+    def _schedule_reflection(self, event: Event, result: TurnResult) -> None:
+        self.pending_reflection = None
+        if not self.memory or not isinstance(event.payload, Outcome):
+            return
+        self.pending_reflection = ReflectionProposal(
+            session_id=event.session_id,
+            character_id=event.character_id,
+            turn_id=result.turn_id,
+            source_event_id=event.event_id,
+        )
+        if self._auto_reflect and (not self._worker or self._worker.done()):
+            self._worker = asyncio.create_task(self._reflect_when_idle())
+
+    async def _reflect_when_idle(self) -> None:
+        await asyncio.sleep(0)
+        proposal = self.pending_reflection
+        if proposal and not self._lock.locked():
+            await self.apply_reflection(proposal, self.state.revision)
+
+    async def flush_reflection(self) -> None:
+        if self._worker:
+            await self._worker
+            self._worker = None
+
+    async def apply_reflection(
+        self, proposal: ReflectionProposal, expected_revision: int
+    ) -> bool:
+        if not self.memory:
+            return False
+        async with self._lock:
+            with self.memory.transaction():
+                applied = consolidate(self.memory, self.scope, proposal, expected_revision)
+            if self.pending_reflection == proposal:
+                self.pending_reflection = None
+            return applied
 
     async def actions(self) -> AsyncIterator[ActionEnvelope]:
         """Drain current-audience proposals once. Never rehydrate them on restart."""
@@ -232,4 +427,10 @@ class Runtime:
             self._refresh()
             if not self._outbox:
                 return
-            yield self._outbox.popleft()
+            action = self._outbox.popleft()
+            if (
+                action.turn_id == self._scene.queued_greeting
+                and action.type == "speech.segment"
+            ):
+                self._scene.queued_greeting = None
+            yield action

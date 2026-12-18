@@ -129,3 +129,29 @@ def test_remember_needs_storage_and_a_known_player(tmp_path):
 def test_session_delete_requires_an_explicit_scope(tmp_path):
     run = cli("session", "delete", "--db", str(tmp_path / "demo.sqlite"))
     assert run.returncode != 0 and "--session" in run.stderr
+
+
+def test_semantic_replay(tmp_path):
+    import json
+
+    db = tmp_path / "replay.sqlite"
+    result = cli(
+        "replay",
+        "examples/encounter.jsonl",
+        "--character",
+        "characters/oracle",
+        "--session",
+        "winter",
+        "--db",
+        str(db),
+    )
+    assert result.returncode == 0, result.stderr
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    assert rows[0]["type"] == "presence.entered"
+    assert any("speech.segment" in r["actions"] for r in rows if r["type"] == "tick")
+    assert any(r["expression"] == "listening" for r in rows if r["type"] == "speech.started")
+    assert rows[-1]["type"] == "presence.left" and rows[-1]["attention"] is None
+    exported = json.loads(
+        cli("session", "export", "--session", "winter", "--db", str(db)).stdout
+    )
+    assert [m["kind"] for m in exported["memories"]] == ["player_claim"]

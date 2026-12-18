@@ -15,12 +15,16 @@ from .contracts import Event
 from .memory import MemoryRepository
 from .policy import Audience
 from .providers.llm import FakeLLM, LLMChunk
+from .replay import replay
 from .runtime import Runtime
 
 
 async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None:
     lines = (character.persona.opening, *character.mock_replies)
     provider = FakeLLM(*([LLMChunk(text=line)] for line in lines), capture=False)
+    if args.command == "replay":
+        await replay(args.file, character, provider, args.session, args.db)
+        return
     audience = Audience()
     if args.player:
         audience = Audience(
@@ -69,7 +73,8 @@ async def _terminal(runtime: Runtime, audience: Audience, name: str) -> None:
         if result.status == "rejected":
             print("Rejected invalid response.", file=sys.stderr)
         async for action in runtime.actions():
-            print(f"{name}> {action.payload.text}", flush=True)
+            if action.type == "speech.segment":
+                print(f"{name}> {action.payload.text}", flush=True)
 
 
 def _session(args: argparse.Namespace) -> None:
@@ -99,6 +104,11 @@ def main() -> int:
     run.add_argument(
         "--faction", action="append", default=[], help="verified membership (repeatable)"
     )
+    playback = commands.add_parser("replay", help="run a trusted semantic JSONL fixture")
+    playback.add_argument("file", type=Path)
+    playback.add_argument("--character", type=Path, required=True)
+    playback.add_argument("--db", type=Path)
+    playback.add_argument("--session", default="replay")
     session = commands.add_parser("session", help="local organizer operations")
     operations = session.add_subparsers(dest="operation", required=True)
     for operation in ("export", "reset", "delete", "delete-subject"):
@@ -114,7 +124,7 @@ def main() -> int:
         elif args.command == "validate-character":
             print(f"Valid character: {load_character(args.character).id}")
         else:
-            if args.faction and not args.player:
+            if args.command == "run" and args.faction and not args.player:
                 parser.error("--faction requires --player")
             asyncio.run(_run(load_character(args.character), args))
     except (OSError, ValueError, sqlite3.Error) as exc:

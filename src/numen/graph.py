@@ -1,5 +1,6 @@
 """Cognitive workflow with request-local private context and minimal checkpoints."""
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ from .contracts import SpeechText, TextInput
 from .knowledge import KnowledgeIndex
 from .memory import MemoryRepository, MemoryScope
 from .providers.llm import LLMProvider, LLMRequest, Message
-from .state import CharacterState, TurnContext, TurnState
+from .state import TurnContext, TurnState, advance, should_initiate
 
 _speech = TypeAdapter(SpeechText)
 
@@ -51,6 +52,21 @@ def _messages(
     memory: MemoryRepository | None,
 ) -> tuple[Message, ...]:
     event, audience = context.event, context.audience
+    current = context.character
+    system = Message(
+        role="system",
+        content=(
+            f"{system.content}\nSimulated affect: {current.expression}, "
+            f"valence {current.affect.valence:.2f}, arousal {current.affect.arousal:.2f}, "
+            f"dominance {current.affect.dominance:.2f}."
+        ),
+    )
+    if context.proactive:
+        # A greeting has no verified addressee. No dialogue, claims or secrets.
+        return (
+            system,
+            Message(role="user", content="Greet the arriving audience briefly in character."),
+        )
     assert isinstance(event.payload, TextInput)
     query = event.payload.text
     scope = MemoryScope(
@@ -107,11 +123,21 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
             event.character_id == current["character_id"] == definition.id
         ):
             raise ValueError("event outside character scope")
+        context.character = advance(context.character, event, context.audience, context.now)
         payload = event.payload
         return {"addressed": isinstance(payload, TextInput) and payload.addressed}
 
     async def decide(state: TurnState, context: TurnContext) -> TurnState:
-        return {"generate_reply": state["addressed"] and "speak" in behavior.affordances}
+        current = context.character
+        can_speak = (
+            "speak" in behavior.affordances and not current.paused and not current.speaking
+        )
+        context.proactive = (
+            can_speak
+            and not context.preempted
+            and should_initiate(current, context.event, context.now)
+        )
+        return {"generate_reply": can_speak and (state["addressed"] or context.proactive)}
 
     async def generate(state: TurnState, context: TurnContext) -> TurnState:
         request = LLMRequest(
@@ -122,6 +148,18 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
             allowed_actions=behavior.affordances,
             max_output_tokens=behavior.max_response_tokens,
         )
+        if not context.proactive:
+            context.candidate = await collect(request)
+        elif not context.preempted:
+            context.greeting_task = asyncio.create_task(collect(request))
+            try:
+                context.candidate = await context.greeting_task
+            except asyncio.CancelledError:
+                if not context.preempted or asyncio.current_task().cancelling():
+                    raise
+        return {}
+
+    async def collect(request: LLMRequest) -> str:
         text = ""
         fragments = 0
         try:
@@ -129,18 +167,21 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
                 fragments += 1
                 text += chunk.text or ""
                 if len(text) > 1024 or fragments > 2048:
-                    return {}
+                    return ""
         except Exception:  # noqa: BLE001 - redact any third-party provider exception
             # LangGraph persists exception repr in pending writes. Provider
             # errors can include an entire prompt or reply.
             raise RuntimeError("model provider failed") from None
-        context.candidate = text
-        return {}
+        return text
 
     async def validate(state: TurnState, context: TurnContext) -> TurnState:
-        current = CharacterState.model_validate(state["character"])
+        current = context.character
+        if context.proactive and not context.preempted:
+            current = current.model_copy(
+                update={"greeted": True, "next_greeting": context.now + current.cooldown_s}
+            )
         status = "idle"
-        if state["generate_reply"]:
+        if state["generate_reply"] and not context.preempted:
             try:
                 context.approved_text = _speech.validate_python(context.candidate)
                 status = "proposed"
@@ -153,7 +194,8 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
                 "status": status,
             }
         )
-        return {"character": updated.model_dump()}
+        context.character = updated
+        return {"character": updated.workflow()}
 
     def timed(node: Callable[[TurnState, TurnContext], Awaitable[TurnState]]):
         async def run(state: TurnState, runtime: GraphRuntime[TurnContext]) -> TurnState:

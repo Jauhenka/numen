@@ -4,10 +4,11 @@ from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import Field, PrivateAttr, StringConstraints
+from pydantic import Field, PrivateAttr, StrictBool, StringConstraints
 
 from .contracts import Identifier, Intention, Record, SchemaVersion, SpeechText
 from .policy import LORE_LABEL
+from .state import Affect
 
 Line = Annotated[
     str,
@@ -38,16 +39,13 @@ class Persona(Record):
     opening: SpeechText
 
 
-class StartingAffect(Record):
-    valence: float = Field(strict=True, ge=-1, le=1)
-    arousal: float = Field(strict=True, ge=0, le=1)
-    dominance: float = Field(strict=True, ge=0, le=1)
-
-
 class Behavior(Record):
     max_response_tokens: int = Field(strict=True, ge=1, le=1024)
     affordances: tuple[Intention, ...] = Field(min_length=1, max_length=2)
-    starting_affect: StartingAffect
+    starting_affect: Affect
+    proactive: StrictBool = False
+    greeting_cooldown_seconds: float = Field(default=60, strict=True, ge=1, le=86400)
+    arrival_delay_seconds: float = Field(default=2, strict=True, ge=0.1, le=60)
 
 
 class Source(Record):

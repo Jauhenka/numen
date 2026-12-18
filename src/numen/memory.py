@@ -15,7 +15,7 @@ from pydantic import AwareDatetime, Field, TypeAdapter, model_validator
 from .contracts import Identifier, Record, SchemaVersion, TurnResult
 from .knowledge import words
 from .policy import Audience, Policy, Visibility
-from .state import Relationship
+from .state import Disposition, Relationship
 
 _identifier = TypeAdapter(Identifier)
 
@@ -42,6 +42,7 @@ class MemoryRecord(Record):
     character_id: Identifier
     subject_ids: tuple[Identifier, ...] = ()
     source_event_id: Identifier
+    source_ids: tuple[Identifier, ...] = ()
     kind: Literal[
         "observation", "player_claim", "world_fact", "belief", "fiction", "relationship"
     ]
@@ -52,6 +53,9 @@ class MemoryRecord(Record):
     provenance: Literal["gm", "game", "player", "character"]
     expires_at: AwareDatetime | None = None
     relationship: Relationship | None = None
+
+    def usable_at(self, now: datetime) -> bool:
+        return self.confidence >= 0.8 and (self.expires_at is None or self.expires_at > now)
 
     @model_validator(mode="after")
     def check_origin(self) -> Self:
@@ -92,6 +96,10 @@ class MemoryRepository:
                 session TEXT, character TEXT, event_hash TEXT, revision INTEGER, result TEXT,
                 PRIMARY KEY(session, character, event_hash),
                 UNIQUE(session, character, revision)
+            );
+            CREATE TABLE IF NOT EXISTS dispositions(
+                session TEXT, character TEXT, turn_id TEXT, data TEXT NOT NULL,
+                PRIMARY KEY(session, character)
             );
             CREATE TABLE IF NOT EXISTS maintenance(
                 session_hash TEXT PRIMARY KEY, operation_id TEXT, provenance TEXT
@@ -159,14 +167,10 @@ class MemoryRepository:
                 if relationship is None or item.observed_at > relationship.observed_at:
                     relationship = item
                 continue
-            if item.confidence < 0.8 or (item.expires_at and item.expires_at <= now):
+            if not item.usable_at(now):
                 continue
             ranked.append((len(words(item.text) & terms), item.observed_at, item))
-        if (
-            relationship
-            and relationship.confidence >= 0.8
-            and (not relationship.expires_at or relationship.expires_at > now)
-        ):
+        if relationship and relationship.usable_at(now):
             ranked.append(
                 (len(words(relationship.text) & terms), relationship.observed_at, relationship)
             )
@@ -191,13 +195,58 @@ class MemoryRepository:
         ).fetchone()
         return TurnResult.model_validate_json(row[0]) if row else None
 
+    def disposition(self, scope: MemoryScope) -> Disposition | None:
+        row = self._db.execute(
+            "SELECT data FROM dispositions WHERE session=? AND character=?",
+            (scope.session_id, scope.character_id),
+        ).fetchone()
+        return Disposition.model_validate_json(row[0]) if row else None
+
+    def source(self, scope: MemoryScope, source_id: str) -> MemoryRecord | None:
+        row = self._db.execute(
+            "SELECT data FROM memories WHERE session=? AND character=? AND source=?",
+            (scope.session_id, scope.character_id, source_id),
+        ).fetchone()
+        return MemoryRecord.model_validate_json(row[0]) if row else None
+
+    def latest_relationship(self, scope: MemoryScope, subject: str) -> MemoryRecord | None:
+        row = self._db.execute(
+            """
+            SELECT data FROM memories WHERE session=? AND character=?
+            AND json_extract(data,'$.kind')='relationship'
+            AND json_extract(data,'$.visibility')=?
+            ORDER BY julianday(json_extract(data,'$.observed_at')) DESC, rowid DESC LIMIT 1
+        """,
+            (scope.session_id, scope.character_id, f"private:{subject}"),
+        ).fetchone()
+        return MemoryRecord.model_validate_json(row[0]) if row else None
+
+    def record_reflection(self, snapshot: MemoryRecord) -> None:
+        if not self._db.in_transaction or not snapshot.relationship:
+            raise RuntimeError("reflection requires a transaction and relationship")
+        self._record(snapshot)
+
     def commit_turn(
-        self, scope: MemoryScope, event_id: str, result: TurnResult, claim: MemoryRecord | None
+        self,
+        scope: MemoryScope,
+        event_id: str,
+        result: TurnResult,
+        record: MemoryRecord | None,
+        disposition: Disposition,
     ) -> None:
         if not self._db.in_transaction:
             raise RuntimeError("turn commit requires a transaction")
-        if claim:
-            self._record(claim)
+        if record:
+            self._record(record)
+        self._db.execute(
+            "INSERT OR REPLACE INTO dispositions VALUES (?,?,?,?)",
+            (
+                scope.session_id,
+                scope.character_id,
+                result.turn_id,
+                disposition.model_dump_json(),
+            ),
+        )
         self._db.execute(
             "INSERT INTO turns VALUES (?,?,?,?,?)",
             (
@@ -271,3 +320,4 @@ class MemoryRepository:
             self._clear_threads(session_id, "organizer.reset")
             self._db.execute("DELETE FROM memories WHERE session=?", (session_id,))
             self._db.execute("DELETE FROM turns WHERE session=?", (session_id,))
+            self._db.execute("DELETE FROM dispositions WHERE session=?", (session_id,))

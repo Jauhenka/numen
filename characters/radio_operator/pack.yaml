@@ -11,6 +11,9 @@ persona:
   prohibitions: [out_of_character_assistance]
   opening: Говорит маяк Семь. Назовите ваш позывной. Приём.
 behavior:
+  proactive: false
+  greeting_cooldown_seconds: 60
+  arrival_delay_seconds: 2
   max_response_tokens: 90
   affordances: [speak, wait]
   starting_affect: {valence: 0.1, arousal: 0.6, dominance: 0.5}
