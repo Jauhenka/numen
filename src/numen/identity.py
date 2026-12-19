@@ -438,3 +438,93 @@ class ArrivalMatcher:
             self.reset()
             return None
         return self._roster.get(self._token)
+
+
+class SessionFaces:
+    """Opted-in solo visitors. Only public names leave this in-memory matcher."""
+
+    def __init__(
+        self, session: str, *, confirmed: bool, notify: Callable[[str], None] | None = None
+    ):
+        if confirmed is not True:
+            raise ValueError("confirm consent for session face matching")
+        self.session = session
+        self.matcher = Matcher()
+        self.notify = notify
+        self._armed = True
+        self._names = {}
+        self._templates = {}
+        self.reset()
+
+    def permitted(self):
+        return self._armed
+
+    def reset(self):
+        self.matcher.reset()
+        self._samples = []
+        self._visit = None
+        self._visit_id = None
+
+    def close(self):
+        self._armed = False
+        self.reset()
+        self._names.clear()
+        self._templates.clear()
+
+    def observe(self, sample: Embedding):
+        if not self._armed:
+            return
+        if self._samples:
+            last = self._samples[-1]
+            if (
+                last.track_id != sample.track_id
+                or not 0.25 <= sample.at_s - last.at_s <= 2
+                or any(
+                    len(old.values) != len(sample.values)
+                    or math.sumprod(old.values, sample.values) < self.matcher.threshold
+                    for old in self._samples
+                )
+            ):
+                self.reset()
+        if not self._samples:
+            self._visit_id = str(uuid4())
+        self._samples = [*self._samples[-2:], sample]
+        match = self.matcher.compare(
+            self.session,
+            sample,
+            ((key, key, values) for key, values in self._templates.items()),
+        )
+        if match.status == "ambiguous":
+            self.reset()
+            return
+        if match.player_id is not None:
+            self._visit = (self._visit_id, self._names[match.player_id])
+        elif len(self._samples) >= 2 and self.matcher.previous is None:
+            self._visit = (self._visit_id, "")
+        else:
+            self._visit = None
+
+    def visit(self, now):
+        if self._samples and not 0 <= now - self._samples[-1].at_s <= 1.25:
+            self.reset()
+        return self._visit
+
+    def remember(self, visit, key, name, now):
+        if not visit or self.visit(now) != visit:
+            if self.notify:
+                self.notify(
+                    "Лицо не запомнено. Для узнавания представьтесь в кадре по одному после приветствия."
+                )
+            return False
+        if visit[1] or key in self._templates:
+            return False
+        self._names[key] = name
+        self._templates[key] = tuple(s.values for s in self._samples)
+        # Re-evaluate the two most recent samples against the new roster.
+        samples = self._samples[-2:]
+        self.reset()
+        for sample in samples:
+            self.observe(sample)
+        if self.notify:
+            self.notify("Зеркало запомнило лицо до отключения камеры.")
+        return True

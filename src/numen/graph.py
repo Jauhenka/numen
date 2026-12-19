@@ -81,6 +81,8 @@ def _messages(
     )
     context.buffered |= bool(context.recent or event.payload.remember)
     items = []
+    if context.riddles and (guest := context.riddles.guest(context.arrival_name)):
+        items.append({"kind": "public_game_name", "text": guest[0]})
     if context.encounter:
         cast = context.encounter.profile
         items.append(
@@ -169,7 +171,11 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
             and not context.preempted
             and not context.awaiting_match
             and should_initiate(
-                current, context.event, context.now, introduction=bool(context.introduction)
+                current,
+                context.event,
+                context.now,
+                introduction=bool(context.introduction)
+                or (context.riddles is not None and context.arrival_name is not None),
             )
         )
         context.reacting = bool(
@@ -206,7 +212,7 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
                 return authored(text, emotion)
         if context.introduction:
             return authored(context.introduction, "curiosity" if context.proactive else "joy")
-        if context.proactive and context.arrival_name:
+        if context.proactive and context.arrival_name and not context.riddles:
             # This public greeting performs no private retrieval or speaker attribution.
             template = definition.persona.return_greeting or (
                 "С возвращением, {name}!"

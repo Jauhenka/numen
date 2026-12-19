@@ -28,7 +28,7 @@ from .contracts import (
     TurnResult,
 )
 from .graph import GraphDeps, build_graph
-from .identity import ArrivalMatcher
+from .identity import ArrivalMatcher, SessionFaces
 from .introductions import Introductions
 from .memory import MemoryRecord, MemoryRepository, MemoryScope
 from .objects import Detection, ObjectFocus
@@ -197,14 +197,14 @@ class Runtime:
         self.camera_status = "off"
         self.objects = ObjectFocus(self._behavior.object_reactions)
         self._object_turn = None
-        self._arrivals: ArrivalMatcher | None = None
+        self._arrivals: ArrivalMatcher | SessionFaces | None = None
         self._quest_stage = None
         self._named_greeting: tuple[str, tuple[str, str]] | None = None
         self._camera_reader: asyncio.Task | None = None
         self._camera_done = asyncio.Event()
 
     def _acknowledge(self, ack):
-        if self._arrivals:
+        if isinstance(self._arrivals, ArrivalMatcher):
             self._arrivals.acknowledge_stage(ack, self.scope.character_id, self.clock())
         if isinstance(self._arrivals, Introductions):
             self._arrivals.delivered(ack, self.clock(), self.scope.character_id)
@@ -264,15 +264,18 @@ class Runtime:
             screen.cancel(turn)
 
     async def watch_camera(
-        self, provider: VisionProvider, *, arrivals: ArrivalMatcher | None = None
+        self, provider: VisionProvider, *, arrivals: ArrivalMatcher | SessionFaces | None = None
     ) -> None:
         """Consume semantic changes only. Provider failure leaves speech available."""
         if self._camera_reader is not None:
             raise RuntimeError("camera already active")
         if arrivals is not None and (
             arrivals.session != self.scope.session_id
-            or self.memory is None
-            or arrivals.store.repository.path != self.memory.path
+            or (
+                isinstance(arrivals, ArrivalMatcher)
+                and (self.memory is None or arrivals.store.repository.path != self.memory.path)
+            )
+            or (isinstance(arrivals, SessionFaces) and not self.riddles)
         ):
             raise ValueError("arrival matcher outside runtime scope")
         self._arrivals = arrivals
@@ -516,6 +519,7 @@ class Runtime:
         turn_id = None
         live = self._arrivals
         introductions = isinstance(live, Introductions)
+        guests = isinstance(live, SessionFaces)
         input_line = isinstance(event.payload, TextInput) and event.payload.addressed
         solo = self._solo_visit() if live and input_line and audience == Audience() else None
         if event.type == "speech.final":
@@ -612,7 +616,7 @@ class Runtime:
                 token = None
                 if (
                     solo
-                    and solo[1]
+                    and (solo[1] or guests)
                     and current_visit()
                     and self._solo_visit() == solo
                     and not self.state.paused
@@ -630,7 +634,7 @@ class Runtime:
                         )
                 encounter = (
                     live.encounter(self.scope.character_id, self.clock())
-                    if visit and visit[1]
+                    if visit and visit[1] and not guests
                     else None
                 )
                 reaction = None
@@ -662,10 +666,11 @@ class Runtime:
                     introduction=introduction,
                     reaction=reaction,
                     encounter=encounter,
-                    riddles=self.riddles if not live else None,
-                    awaiting_match=introductions and visit is None,
+                    riddles=self.riddles if not live or guests else None,
+                    awaiting_match=visit is None
+                    and (introductions or (guests and len(self.state.tracks) == 1 and waiting)),
                     dialogue=dialogue,
-                    buffered=bool(token or encounter),
+                    buffered=bool(token or encounter or (guests and visit)),
                 )
                 if version != (self._scene.version, self._scene.interrupt):
                     context.preempted = True
@@ -687,7 +692,11 @@ class Runtime:
                 current = version == (self._scene.version, self._scene.interrupt)
                 if context.reacting and reaction != self.objects.pending(self.clock()):
                     current = False
-                if encounter and not context.reacting and self._solo_visit() != visit:
+                if (
+                    (encounter or (guests and visit))
+                    and not context.reacting
+                    and self._solo_visit() != visit
+                ):
                     current = False
                     await self.output.cancel(turn_id)
                 if token:
@@ -775,14 +784,24 @@ class Runtime:
                 self._scene.queued_greeting = turn_id
             elif (
                 current
-                and (context.proactive or token or encounter)
+                and (context.proactive or token or encounter or (guests and visit and visit[1]))
                 and context.valid
                 and visit
             ):
                 self._quest_stage = context.quest_stage
                 self._named_greeting = (turn_id, visit)
-            if current and context.riddle_line and context.riddle_line.offer:
-                self.riddles.expect(turn_id, version[1], context.riddle_line)
+            if current and context.riddle_line:
+                line = context.riddle_line
+                if line.introduction:
+                    self.riddles.last_name = line.introduction
+                    if guests:
+                        _, role = self.riddles.guest(line.introduction)
+                        key = str(self._behavior.public_riddles.index(role))
+                        live.remember(solo, key, line.introduction, self.clock())
+                elif guests and visit and visit[1]:
+                    self.riddles.last_name = visit[1]
+                if line.offer:
+                    self.riddles.expect(turn_id, version[1], line)
             for action in cues:
                 await self.output.submit(action)
                 if action.type == "speech.segment":

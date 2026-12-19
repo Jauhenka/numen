@@ -164,3 +164,158 @@ def test_only_the_mirror_pauses_at_magic_words():
     assert len(rendered) > 2 * piper.sample_rate * 0.55
     assert piper._render(speech.model_copy(update={"voice_id": "oracle_01"})) == bytes(320)
     assert lines[-1] == speech.text
+
+
+async def test_after_losing_track_mirror_remembers_the_conversation_without_matching():
+    now = 0.0
+    model = FakeLLM([LLMChunk(text="Серебро помнит тебя.")])
+    game = Runtime(PACK, model, session_id="play", clock=lambda: now)
+    await game.handle(event("presence.entered", track_id="first"))
+    await say(game, "Меня зовут Евгений")
+    await game.handle(event("presence.left", track_id="first"))
+    now = 45.0
+    await game.handle(event("presence.entered", track_id="second"))
+    now += 2
+    await game.handle(event("tick"))
+    line = (await deliver(game)).text
+    assert "Назови" not in line and "Евгений" in line
+    assert "Евгений" in await say(game, "Ты помнишь, как меня зовут?")
+    assert "на полке" in await say(game, "Ни на один")
+    assert "Евгений" in await say(game, "Как меня зовут?")
+    assert "уже разгадана" in await say(game, "Повтори загадку")
+    await say(game, "Расскажи о королях")
+    assert "Евгений" in model.requests[-1].model_dump_json()
+    assert "пирожок" not in model.requests[-1].model_dump_json()
+
+
+async def test_recognized_guests_resume_their_own_riddle_on_return():
+    from numen.identity import Embedding, SessionFaces
+
+    now = 0.0
+    faces = SessionFaces("play", confirmed=True)
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    game.camera_status = "active"
+    game._arrivals = faces
+
+    async def enter(track, values):
+        nonlocal now
+        await game.handle(event("presence.entered", track_id=track))
+        for _ in range(4):
+            now += 0.5
+            faces.observe(Embedding(track_id=track, at_s=now, values=values))
+        await game.handle(event("tick"))
+        return (await deliver(game)).text
+
+    async def leave(track):
+        faces.reset()
+        await game.handle(event("presence.left", track_id=track))
+
+    assert "Назови" in await enter("a1", (1, 0))
+    await say(game, "Я Евген")
+    await leave("a1")
+    assert "Евген" not in await enter("b1", (0, 1))
+    await say(game, "Я Лёня")
+    await leave("b1")
+    greeting = await enter("a2", (1, 0))
+    assert "Евген" in greeting and "Назови" not in greeting and "Лёня" not in greeting
+    assert "два стула" in await say(game, "Повтори загадку")
+    assert "пирожок" in await say(game, "Будем стоять")
+    await leave("a2")
+    assert "Лёня" in await enter("b2", (0, 1))
+    assert "шоколадка" in await say(game, "Параша не хлебница")
+    await leave("b2")
+    win = await enter("a3", (1, 0))
+    assert "Евген" in win and "побед" in win and "пирожок" not in win
+    assert not game.state.last_known_speaker
+    faces.close()
+    assert not faces.permitted() and faces.visit(now) is None
+
+
+def test_session_faces_reject_ambiguous_stale_and_replaced_visitors():
+    from numen.identity import Embedding, SessionFaces
+
+    with pytest.raises(ValueError, match="consent"):
+        SessionFaces("play", confirmed=False)
+    faces = SessionFaces("play", confirmed=True)
+
+    def show(t, xy):
+        faces.observe(Embedding(track_id="same", at_s=t, values=xy))
+        return faces.visit(t)
+
+    assert show(0, (1, 0)) is None
+    first = show(0.5, (1, 0))
+    assert show(1, (0, 1)) is None
+    second = show(1.5, (0, 1))
+    assert not faces.remember(first, "0", "Евген", 1.5)
+    assert faces.remember(second, "1", "Лёня", 1.5)
+    assert show(2, (1, 0)) is None
+    third = show(2.5, (1, 0))
+    assert not faces.remember(third, "1", "Лёня", 2.5)
+    assert faces.remember(third, "0", "Евген", 2.5)
+    assert faces.visit(4) is None
+    assert show(4.5, (1, 1)) is None
+    assert show(5, (1, 1)) is None
+    faces.close()
+    assert not faces._samples and not faces._templates and not faces._names
+    assert show(6, (0, 1)) is None
+
+
+async def test_camera_session_remembers_a_solo_guest_and_forgets_on_camera_off(
+    monkeypatch, tmp_path
+):
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+
+    from numen import vision_cli
+    from numen.providers import vision
+
+    for model in ("face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"):
+        (tmp_path / model).touch()
+    args = SimpleNamespace(
+        consented_session_faces=True, camera="on", session="play", vision_models=tmp_path
+    )
+    visible = True
+
+    class Model:
+        def __init__(self, folder, matching):
+            assert matching
+
+        def detect(self, image):
+            if not visible:
+                return []
+            return [(vision.Face(x=0, y=0, confidence=0.99), (10, 10, 120, 120))]
+
+        def embed(self, image, row):
+            return (1.0, 0.0)
+
+    capture = SimpleNamespace(
+        isOpened=lambda: True,
+        read=lambda: (True, SimpleNamespace(shape=(320, 320, 3))),
+        release=lambda: None,
+    )
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace(VideoCapture=lambda _: capture))
+    monkeypatch.setattr(vision, "OpenCV", Model)
+    game = Runtime(PACK, FakeLLM([]), session_id="play")
+
+    async def hear():
+        while True:
+            await game.output.ready.wait()
+            if game.output.speech_pending:
+                return (await deliver(game)).text
+            async for _ in game.actions():
+                pass
+
+    async with asyncio.timeout(10), vision_cli.camera_session(game, args):
+        assert "Назови" in await hear()
+        assert "стула" in await say(game, "Я Евгений")
+        faces = game._arrivals
+        assert faces.visit(game.clock())[1] == "Евгений"
+        visible = False
+        while game.state.tracks:
+            await asyncio.sleep(0.05)
+        visible = True
+        assert "С возвращением, Евгений" in await hear()
+        await game.disable_camera()
+        assert not faces.permitted() and not faces._templates
+        assert "пирожок" in await say(game, "Будем стоять")

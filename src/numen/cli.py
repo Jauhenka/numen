@@ -354,6 +354,12 @@ def main() -> int:
                 if args.objects and args.camera != "on":
                     parser.error("--objects requires --camera on")
                 matching = args.recognize_arrivals or args.introductions
+                if args.consented_session_faces and (
+                    matching or args.camera != "on" or args.db
+                ):
+                    parser.error(
+                        "--consented-session-faces requires --camera on without saved identity or dialogue"
+                    )
                 if matching and (args.camera != "on" or not args.db):
                     parser.error("automatic recognition requires --camera on and --db")
                 if args.introductions and args.input == "voice" and args.voice_mode != "ptt":

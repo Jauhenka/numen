@@ -11,7 +11,14 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from .cast import YEAR_MINUTES, duration
-from .identity import ArrivalMatcher, ArrivalName, ConsentRecord, IdentityStore, check_in
+from .identity import (
+    ArrivalMatcher,
+    ArrivalName,
+    ConsentRecord,
+    IdentityStore,
+    SessionFaces,
+    check_in,
+)
 from .introductions import Introductions
 from .memory import MemoryRepository, MemoryScope
 from .providers.vision import Camera, Device
@@ -35,6 +42,11 @@ def add_commands(commands, run):
         "--recognize-arrivals",
         action="store_true",
         help="match consenting solo arrivals in a controlled game area",
+    )
+    run.add_argument(
+        "--consented-session-faces",
+        action="store_true",
+        help="confirm all guests consent to in-memory solo face matching and public riddle greetings until camera off",
     )
     run.add_argument(
         "--introductions",
@@ -197,7 +209,18 @@ async def camera_session(runtime, args):
         return
     arrivals = None
     introductions = getattr(args, "introductions", False)
-    if args.recognize_arrivals or introductions:
+    if getattr(args, "consented_session_faces", False):
+        if not runtime.riddles:
+            raise ValueError("session faces require a public riddle pack")
+        if (args.vision_models / "face_recognition_sface_2021dec.onnx").is_file():
+            arrivals = SessionFaces(
+                args.session,
+                confirmed=True,
+                notify=lambda message: print(message, file=sys.stderr),
+            )
+        else:
+            print("Нет модели SFace. Продолжаю без узнавания лиц.", file=sys.stderr)
+    elif args.recognize_arrivals or introductions:
         if not sys.stdin.isatty() or runtime.memory is None:
             raise ValueError("arrival matching requires interactive consent and local storage")
         if introductions:
