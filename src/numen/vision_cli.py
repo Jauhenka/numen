@@ -8,19 +8,26 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 
-from .identity import ConsentRecord, IdentityStore, check_in
+from pydantic import TypeAdapter
+
+from .identity import ArrivalMatcher, ArrivalName, ConsentRecord, IdentityStore, check_in
 from .memory import MemoryRepository, MemoryScope
 from .providers.vision import Camera, Device
 
 
 def add_commands(commands, run):
     run.add_argument(
-        "--camera", choices=("off", "on"), default="off", help="anonymous gaze only"
+        "--camera", choices=("off", "on"), default="off", help="anonymous gaze by default"
     )
     run.add_argument(
         "--check-in",
         action="store_true",
         help="also require a consented solo match before verified text",
+    )
+    run.add_argument(
+        "--recognize-arrivals",
+        action="store_true",
+        help="match consenting solo arrivals in a controlled game area",
     )
     run.add_argument("--vision-models", type=Path, default=Path(".tools/vision"))
     identity = commands.add_parser("identity", help="attended local face check-in")
@@ -34,6 +41,10 @@ def add_commands(commands, run):
         if operation in ("enroll", "check"):
             parser.add_argument("--vision-models", type=Path, default=Path(".tools/vision"))
         if operation == "enroll":
+            parser.add_argument(
+                "--arrival-name",
+                help="opt into automatic matching and public greetings using this game name",
+            )
             parser.add_argument("--minutes", type=int, default=120)
 
 
@@ -60,6 +71,14 @@ async def identity_command(args):
         enroll = operation == "enroll"
         if enroll and not 1 <= args.minutes <= 1440:
             raise ValueError("choose 1–1440 minutes")
+        name = getattr(args, "arrival_name", None)
+        if name is not None:
+            try:
+                TypeAdapter(ArrivalName).validate_python(name)
+            except ValueError:
+                raise ValueError(
+                    "choose a game name of 1–32 letters with at most one hyphen"
+                ) from None
         token = ids.enrollment_token(args.session, args.player)
         if not enroll and not token:
             raise ValueError("no active enrollment")
@@ -67,6 +86,13 @@ async def identity_command(args):
             f"Game {args.session} · player {args.player} · camera OFF. Only proceed alone in a controlled area.",
             file=sys.stderr,
         )
+        if name:
+            print(
+                "Also allow automatic matching during play in this controlled area. "
+                f"The character may say and display your public game name «{name}» to others. "
+                "Matching can be wrong. Decline to keep playing anonymously.",
+                file=sys.stderr,
+            )
         if enroll:
             print(
                 f"Store three face templates locally for comparisons with consenting players in this game. "
@@ -99,6 +125,7 @@ async def identity_command(args):
                 session_id=args.session,
                 player_id=args.player,
                 granted=True,
+                arrival_name=name,
                 granted_at=now,
                 expires_at=now + timedelta(minutes=args.minutes),
             )
@@ -145,20 +172,43 @@ async def camera_session(runtime, args):
         )
         yield
         return
+    arrivals = None
+    if args.recognize_arrivals:
+        if not sys.stdin.isatty() or runtime.memory is None:
+            raise ValueError("arrival matching requires interactive consent and local storage")
+        print(
+            "Automatic face matching and public greetings. Keep the area closed to bystanders. "
+            "Confirm everyone who can enter has opted in. Use /camera-off if that changes.",
+            file=sys.stderr,
+        )
+        try:
+            confirmed = input("Type ALL OPTED IN to enable recognition > ") == "ALL OPTED IN"
+        except EOFError:
+            confirmed = False
+        if not confirmed:
+            raise ValueError("declined, camera off")
+        arrivals = ArrivalMatcher(
+            IdentityStore(runtime.memory),
+            args.session,
+            confirmed=True,
+            notify=lambda msg: print(msg, file=sys.stderr),
+        )
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     provider = Camera(
         runtime.scope.session_id,
         runtime.scope.character_id,
-        Device(args.vision_models).frames(),
+        Device(args.vision_models).frames(arrivals=arrivals),
     )
     print(
-        "Camera ON · anonymous tracking · recognition OFF · /camera-off to stop",
+        "Camera ON · recognition ON for opted-in arrivals · /camera-off to stop"
+        if arrivals
+        else "Camera ON · anonymous tracking · recognition OFF · /camera-off to stop",
         file=sys.stderr,
     )
 
     async def watch():
-        await runtime.watch_camera(provider)
+        await runtime.watch_camera(provider, arrivals=arrivals)
         if runtime.camera_status == "failed":
             print("Camera unavailable · continuing without vision.", file=sys.stderr)
         else:

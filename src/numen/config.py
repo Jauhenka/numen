@@ -4,7 +4,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import Field, PrivateAttr, StrictBool, StringConstraints
+from pydantic import Field, PrivateAttr, StrictBool, StringConstraints, field_validator
 
 from .contracts import Identifier, Intention, Record, SchemaVersion, SpeechText
 from .policy import LORE_LABEL
@@ -37,6 +37,14 @@ class Persona(Record):
     goals: tuple[Goal, ...] = Field(min_length=1, max_length=8)
     prohibitions: tuple[Identifier, ...] = Field(default=(), max_length=8)
     opening: SpeechText
+    return_greeting: Line | None = None
+
+    @field_validator("return_greeting")
+    @classmethod
+    def check_greeting(cls, value):
+        if value is not None and value.count("{name}") != 1:
+            raise ValueError("return_greeting requires exactly one {name}")
+        return value
 
 
 class Behavior(Record):

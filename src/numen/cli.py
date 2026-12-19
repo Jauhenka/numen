@@ -322,12 +322,16 @@ def main() -> int:
             if args.command == "run" and args.faction and not args.player:
                 parser.error("--faction requires --player")
             if args.command == "run":
+                if args.recognize_arrivals and (args.camera != "on" or not args.db):
+                    parser.error("--recognize-arrivals requires --camera on and --db")
+                if args.recognize_arrivals and not sys.stdin.isatty():
+                    parser.error("automatic matching requires interactive confirmation")
                 if args.open_screen and not args.present:
                     parser.error("--open-screen requires --present")
                 if args.present and args.player:
                     parser.error("player displays are for public sessions only")
                 if args.camera == "on" and args.player:
-                    parser.error("anonymous camera mode cannot assert --player")
+                    parser.error("camera mode cannot assert --player")
                 if args.check_in and (args.input != "text" or not args.player or not args.db):
                     parser.error("--check-in requires verified text with --player and --db")
             asyncio.run(_run(load_character(args.character), args))

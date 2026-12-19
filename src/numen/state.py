@@ -295,6 +295,7 @@ class TurnContext:
     now: float
     reply: ReplyStream
     recent: tuple[str, ...] = ()
+    arrival_name: str | None = None
     proactive: bool = False
     listeners: int = 0
     buffered: bool = False

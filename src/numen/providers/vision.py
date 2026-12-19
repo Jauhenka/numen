@@ -166,8 +166,8 @@ class Device:
         self.index = index
         self.clock = clock
 
-    async def frames(self):
-        async with aclosing(self._stream(None)) as source:
+    async def frames(self, *, arrivals=None):
+        async with aclosing(self._stream(None, arrivals)) as source:
             async for faces in source:
                 yield faces
 
@@ -176,7 +176,7 @@ class Device:
             async for sample in source:
                 yield sample
 
-    async def _stream(self, authorize):
+    async def _stream(self, authorize, arrivals=None):
         import asyncio
         from collections import deque
         from threading import Event as Stop
@@ -185,7 +185,7 @@ class Device:
 
         from numen.identity import Embedding
 
-        matching = authorize is not None
+        matching = authorize is not None or arrivals is not None
         loop = asyncio.get_running_loop()
         clock = self.clock or monotonic
         latest = deque(maxlen=1)
@@ -194,14 +194,24 @@ class Device:
         async def permitted():
             if stop.is_set():
                 return False
+            if arrivals is not None:
+                return arrivals.permitted()
             authorize()
             return True
+
+        async def update_arrival(sample=None):
+            # Apply a lost vote before publishing the corresponding geometry.
+            if not stop.is_set():
+                if sample is None:
+                    arrivals.reset()
+                else:
+                    arrivals.observe(sample)
 
         stop = Stop()
         done = Stop()
 
         def worker():
-            nonlocal last
+            nonlocal last, matching
             capture = None
             try:
                 model = OpenCV(self.folder, matching=matching)
@@ -224,30 +234,49 @@ class Device:
                         image = cv2.resize(image, (640, round(height * 640 / width)))
                     found = model.detect(image)
                     faces = [f for f, _ in found]
-                    if not matching:
+                    if matching:
+                        try:
+                            ready = gate.ready(faces, start)
+                            if ready:
+                                _, row = found[0]
+                                x, y, w, h = row[:4]
+                                if (
+                                    min(w, h) < 90
+                                    or min(x, y) < 0
+                                    or x + w > image.shape[1]
+                                    or y + h > image.shape[0]
+                                ):
+                                    raise ValueError("unsuitable crop")
+                        except ValueError:
+                            if arrivals is None:
+                                return
+                            # A crossing, loss or poor image breaks vote continuity.
+                            gate = SampleGate()
+                            track = str(uuid4())
+                            asyncio.run_coroutine_threadsafe(update_arrival(), loop).result(1)
+                            ready = False
+                        if ready:
+                            allowed = asyncio.run_coroutine_threadsafe(
+                                permitted(), loop
+                            ).result(1)
+                            if stop.is_set():
+                                return
+                            if not allowed:
+                                matching = False
+                            else:
+                                sample = Embedding(
+                                    track_id=track, at_s=start, values=model.embed(image, row)
+                                )
+                                if arrivals is None:
+                                    latest.append(sample)
+                                    last = clock()
+                                else:
+                                    asyncio.run_coroutine_threadsafe(
+                                        update_arrival(sample), loop
+                                    ).result(1)
+                                del sample
+                    if authorize is None:
                         latest.append(faces)
-                        last = clock()
-                    elif gate.ready(faces, start):
-                        _, row = found[0]
-                        x, y, w, h = row[:4]
-                        if (
-                            min(w, h) < 90
-                            or min(x, y) < 0
-                            or x + w > image.shape[1]
-                            or y + h > image.shape[0]
-                        ):
-                            return
-                        if (
-                            stop.is_set()
-                            or not asyncio.run_coroutine_threadsafe(permitted(), loop).result(1)
-                            or stop.is_set()
-                        ):
-                            return
-                        latest.append(
-                            Embedding(
-                                track_id=track, at_s=start, values=model.embed(image, row)
-                            )
-                        )
                         last = clock()
                     del image, found
                     stop.wait(max(0, 0.05 - (monotonic() - start)))
@@ -271,5 +300,7 @@ class Device:
             raise OSError("camera unavailable or lost stable view")
         finally:
             stop.set()
+            if arrivals is not None:
+                arrivals.close()
             latest.clear()
             await asyncio.to_thread(thread.join, 1)

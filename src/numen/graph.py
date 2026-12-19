@@ -148,6 +148,23 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
         return {"generate_reply": can_speak and (state["addressed"] or context.proactive)}
 
     async def generate(state: TurnState, context: TurnContext) -> TurnState:
+        if context.proactive and context.arrival_name:
+            # The public alias is approved for this line only. No model call,
+            # speaker attribution, lore retrieval or private memory access.
+            template = definition.persona.return_greeting or (
+                "С возвращением, {name}!"
+                if definition.language == "ru"
+                else "Welcome back, {name}!"
+            )
+            context.buffered = context.valid = True
+            context.reply.buffer = [
+                SpeechSegment(
+                    voice_id=definition.presentation.voice_id,
+                    text=template.replace("{name}", context.arrival_name),
+                    emotion="joy",
+                )
+            ]
+            return {}
         if context.event.type == "speech.final" and Policy.needs_clarification(
             context.audience, context.listeners
         ):

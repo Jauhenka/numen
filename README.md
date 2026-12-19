@@ -159,7 +159,9 @@ An embedded session defaults to an unknown audience. A change of listeners or an
 
 ## Camera and player identity
 
-The camera and recognition are both off by default. See the [setup, consent and privacy guide](docs/vision.md) for anonymous gaze, manual ID, opt-in enrollment, check-in, revocation and camera shutdown. Always obtain permission before opening a camera. Ambient tracking never compares faces. A match alone cannot authorize private speech.
+The camera and recognition are both off by default. See the [setup, consent and privacy guide](docs/vision.md) for anonymous gaze, manual ID, opt-in enrollment, check-in, revocation and camera shutdown. Always obtain permission before opening a camera. Ordinary camera tracking never compares faces. A match alone cannot authorize private speech.
+
+For a controlled game area where everyone opts in, [automatic recognition on arrival](docs/vision.md#automatic-recognition-on-arrival) lets the Oracle greet a returning player by a public game name. Enroll each person with `--arrival-name`, then enable `--recognize-arrivals` with the same game database and session. Older check-in permissions stay separate. The pack field `persona.return_greeting` takes a line with one literal `{name}` placeholder. Public greetings respect the existing arrival delay, interruption rules and cooldown.
 
 ## Replay a live encounter
 

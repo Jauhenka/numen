@@ -1,10 +1,12 @@
-"""Protected, game-local enrollment. Only a consented check-in may submit probes."""
+"""Protected, game-local enrollment. Check-in and automatic arrival matching have distinct grants."""
 
 import asyncio
 import json
 import math
+import sqlite3
+from collections.abc import Callable
 from contextlib import aclosing
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import AwareDatetime, Field, StrictBool, field_validator
@@ -12,12 +14,16 @@ from pydantic import AwareDatetime, Field, StrictBool, field_validator
 from .contracts import Identifier, Record, SchemaVersion
 from .memory import MemoryRepository
 
+ArrivalName = Annotated[str, Field(max_length=32, pattern=r"^\p{L}+(-\p{L}+)?$")]
+
 
 class ConsentRecord(Record):
     schema_version: SchemaVersion = 1
     session_id: Identifier
     player_id: Identifier
     purpose: Literal["game.face_check_in"] = "game.face_check_in"
+    # An explicit additional grant for live matching and public spoken greetings.
+    arrival_name: ArrivalName | None = None
     granted: StrictBool
     granted_at: AwareDatetime
     expires_at: AwareDatetime
@@ -144,7 +150,7 @@ class IdentityStore:
         ):
             raise ValueError("expected samples from one check-in")
         self.db.execute(
-            "INSERT OR REPLACE INTO identity.enrollments VALUES (?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO identity.enrollments (session,player,token,granted,expires,templates,arrival_name) VALUES (?,?,?,?,?,?,?)",
             (
                 session_id,
                 player_id,
@@ -152,6 +158,7 @@ class IdentityStore:
                 consent.granted_at.timestamp(),
                 consent.expires_at.timestamp(),
                 json.dumps([t.values for t in templates]).encode(),
+                consent.arrival_name,
             ),
         )
         self.matcher.reset()
@@ -233,3 +240,95 @@ async def check_in(
     if enrollment is not None:
         raise ValueError("incomplete enrollment")
     return IdentityMatch()
+
+
+class ArrivalMatcher:
+    """Event-loop only. Opted-in roster frozen for one controlled-area run."""
+
+    def __init__(
+        self,
+        store: IdentityStore,
+        session: str,
+        *,
+        confirmed: bool,
+        notify: Callable[[str], None] | None = None,
+    ):
+        if confirmed is not True:
+            raise ValueError("confirm a controlled, opted-in area before recognition")
+        self.notify = notify
+        self.store = store
+        self.session = session
+        self.matcher = Matcher()
+        self.reset()
+        self._roster = self._active()
+        if not self._roster:
+            raise ValueError("no active arrival enrollment for this session")
+        if len(set(self._roster.values())) != len(self._roster):
+            raise ValueError("choose distinct public names for this session")
+
+    def _active(self):
+        now = self.store.repository.clock().timestamp()
+        return dict(
+            self.store.db.execute(
+                """SELECT token,arrival_name FROM identity.enrollments
+            WHERE session=? AND arrival_name IS NOT NULL AND granted<=? AND expires>?""",
+                (self.session, now, now),
+            )
+        )
+
+    def permitted(self) -> bool:
+        if not self._roster:
+            return False
+        try:
+            if self._active() == self._roster:
+                return True
+        except (OSError, sqlite3.Error):
+            pass
+        self.close()
+        if self.notify:
+            self.notify(
+                "Arrival recognition OFF · check enrollment and permission before restarting."
+            )
+        return False
+
+    def reset(self):
+        self.matcher.reset()
+        self._track = None
+        self._token = None
+        self._at = None
+
+    def close(self):
+        self.reset()
+        self._roster.clear()
+
+    def observe(self, sample: Embedding):
+        if not self.permitted():
+            return
+        rows = self.store.db.execute(
+            """SELECT token,templates FROM identity.enrollments
+            WHERE session=? AND arrival_name IS NOT NULL""",
+            (self.session,),
+        )
+        # The opaque enrollment token is sufficient. No player ID reaches the character.
+        match = self.matcher.compare(
+            self.session,
+            sample,
+            ((token, token, json.loads(blob)) for token, blob in rows if token in self._roster),
+        )
+        if self.notify and match.player_id and match.player_id != self._token:
+            self.notify("Arrival matched · public greeting subject to cooldown.")
+        self._track = sample.track_id
+        self._token = match.player_id
+        self._at = sample.at_s
+
+    def visit(self, now: float) -> tuple[str, str] | None:
+        name = self.name(now)
+        return (self._track, name) if name else None
+
+    def name(self, now: float) -> str | None:
+        if self._at is None or not self.permitted():
+            return None
+        if not 0 <= now - self._at <= 1.25:
+            self.reset()
+            return None
+        return self._roster.get(self._token)

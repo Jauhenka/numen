@@ -421,6 +421,12 @@ class MemoryRepository:
                 session TEXT, player TEXT, token TEXT, granted REAL, expires REAL,
                 templates BLOB NOT NULL, PRIMARY KEY(session, player)
             )""")
+            columns = self._db.execute("PRAGMA identity.table_info(enrollments)")
+            if "arrival_name" not in {row[1] for row in columns}:
+                # Existing check-in consent never implies opt-in to live comparisons.
+                self._db.execute(
+                    "ALTER TABLE identity.enrollments ADD COLUMN arrival_name TEXT"
+                )
             self._attached = True
         return self._db
 

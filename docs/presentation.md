@@ -14,7 +14,7 @@ numen run --character characters/radio_operator --present terminal --open-screen
 
 Run one at a time. Enter lines in the terminal after the display loads. Type `/quit` to shut down. Without `--open-screen`, open the entire printed URL, including the fragment. The token grants live viewing for this run. Keep it local and avoid sharing it. Use `--port 0` to choose a free port. Reload after a connection loss to rejoin if automatic retries fail. Use the new URL after a restart.
 
-Add `--present head --open-screen` to the [local inference](../README.md#stream-a-local-model) or [voice](../README.md#speak-with-a-character) command. Typed output gets captions and expressions. Only speech playback drives the live mouth. With consent, `--camera on` adds anonymous gaze tracking. Verified player and faction sessions cannot use the public screen. This applies to all runtime handles sharing the live session and character. No device is opened by the browser.
+Add `--present head --open-screen` to the [local inference](../README.md#stream-a-local-model) or [voice](../README.md#speak-with-a-character) command. Typed output gets captions and expressions. Only speech playback drives the live mouth. With consent, `--camera on` adds anonymous gaze tracking. For a controlled area with separate opt-in, [automatic recognition](vision.md#automatic-recognition-on-arrival) can add a public name to the greeting. Verified player and faction sessions cannot use the public screen. This applies to all runtime handles sharing the live session and character. No device is opened by the browser.
 
 | Player key | Action |
 | --- | --- |

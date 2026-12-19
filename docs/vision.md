@@ -66,6 +66,32 @@ Each command requires the participant to type `I CONSENT` on an interactive term
 
 [IdentityStore](../src/numen/identity.py) accepts time-limited game and player consent. Check-in waits for three stable, high-confidence detections and spaces samples by at least 0.5 s. Multiple faces abort. A lost or displaced face after sampling also aborts. Matching compares normalized vectors by maximum cosine per player. Initial settings require 0.55 similarity, a 0.10 lead over the next player, and two consistent votes 0.25–2 s apart on one track. These settings are uncalibrated. There is no liveness or spoof detection. A miss or tie grants nothing. Use manual identification when uncertain.
 
+## Automatic recognition on arrival
+
+Use this only in a closed, attended area where **everyone who can enter has explicitly opted in**. The system cannot tell who has consented just by detecting a face. It will temporarily process any suitable solo face within view. Keep bystanders out. If consent is uncertain, disable the camera with `/camera-off` immediately. Use anonymous or manual play instead. No live comparison runs with `--camera on` alone.
+
+Use the same private `DB` path and session throughout one game. Enroll people individually before starting play. Choose a different fictional ID and a distinct public name for each person. A name takes 1–32 letters with an optional internal hyphen. The named greeting is audible and may appear in captions. Never use confidential information as a game name.
+
+```sh
+numen identity enroll --db "$DB" --session winter --player p1 --arrival-name Луна
+# Repeat for each consenting participant, then run with the local model server ready
+numen run --character characters/oracle --db "$DB" --session winter \
+  --camera on --recognize-arrivals --input voice --voice-mode ptt \
+  --present head --open-screen --profile local --model qwen4 \
+  --base-url http://127.0.0.1:18035/v1
+```
+
+1. The participant reviews the purpose, public name, storage and expiry and types `I CONSENT`. Face the camera alone in good light, close enough for a clear crop. Existing check-in grants remain check-in only. Re-enroll explicitly to add live recognition. Re-enrolling without `--arrival-name` replaces the live grant with ordinary check-in permission.
+2. At launch the organizer confirms `ALL OPTED IN` before capture. For a local test without speech devices or a model server, omit the voice, profile, model and base URL arguments. This still opens the camera. The named greeting is authored in the pack and works with the mock profile.
+3. Enter alone, look at the camera and wait quietly a few seconds. Terminal reports a match without printing an identifier in the diagnostic. The Oracle can say “Серебро помнит тебя, Луна. С чем ты возвращаешься?” in a joyful pose. The pack requires two seconds of stable presence. A prior greeting starts a 60-second cooldown. Leave the camera view completely before returning. A generic greeting can win if the match arrives too late. Talking first can suppress the greeting.
+4. In Terminal press Return once to start talking and again to release. In the browser click the avatar and press **1**, **2** or **3** to change views. Matching never verifies the shared microphone or permits private or faction material.
+5. Stop with Ctrl-C. Run `numen identity end --db "$DB" --session winter` at game end. Follow the [withdrawal instructions](#end-play-or-withdraw) to remove an individual. Use `/camera-off` before withdrawing consent during play.
+
+The local YuNet/SFace worker checks eligibility before embedding. Sampling requires three stable detections, confidence at least 0.9 and a complete crop of at least 90 × 90 pixels. It samples at most twice per second. Multiple faces, missing or unstable tracks and unsuitable crops reset the vote. Two consistent solo votes must meet the existing threshold and margin. An unmatched probe is discarded. A live match expires after 1.25 seconds without fresh evidence. A change to the eligible roster, revocation, expiry or inability to verify permission disarms matching on recheck. Restart after confirming the area again. Detection can continue anonymously.
+
+Only the consenting public alias is available for the greeting. No probe or identity token enters the dialogue prompt, character checkpoint or player protocol. The camera can miss people and matches can be wrong. The operator controls the area. There is no liveness check. A pending native operation may finish and already spoken words cannot be withdrawn.
+
+
 ## End play or withdraw
 
 ```sh

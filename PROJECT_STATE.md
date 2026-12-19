@@ -1,5 +1,26 @@
 # Numen project state
 
+**Task 7 follow-up · Automatic, consent-scoped arrival recognition** on `numen-arrival-recognition`. See [automatic recognition on arrival](docs/vision.md#automatic-recognition-on-arrival) for commands and consent. Task 8 has not started.
+
+## What changed
+
+- The local organizer can use `identity enroll --arrival-name Луна` to request a separate grant for automatic comparison and public greeting. Regular check-in grants remain unchanged. Existing protected identity databases acquire a nullable name column. Only explicitly named grants enter the live matcher. The game database, session, enrollment token, consent and expiration are checked. Each participant enters `I CONSENT` for their own enrollment. The organizer enables `run --camera on --recognize-arrivals --db ...` and confirms `ALL OPTED IN` in a controlled area before capture. Voice and the 3D player remain optional.
+- The same camera worker handles detection and throttled CPU SFace probes. Two stable, sufficiently distinct same-track votes are required. No face vectors in LangGraph. Only the approved public name can enter the proactive greeting. The Oracle pack supplies `persona.return_greeting`. A named greeting uses an authored line, joy and the existing speech owner. No model request, speaker attribution, private recall or faction access follows from a match. Gaze and public dialogue remain available without recognition.
+- Rechecking eligibility before sampling and delivery guards against stale matches. Loss of the visit, multiple faces, consent expiry, changed enrollment or camera shutdown can cancel a named greeting. A roster change disables further matching on recheck until the operator restarts. Normal camera mode remains anonymous. Use `/camera-off` immediately if the area is no longer controlled and `identity end` to remove game templates.
+
+## Limits and evidence
+
+- Recognition is intentionally solo. A bystander in view could be sampled if the organizer does not control entry. No liveness defense. Thresholds and lighting tolerance remain uncalibrated. A missed or late match can produce a generic greeting. The Oracle observes its two-second delay and 60-second cooldown. A public name can be displayed and heard. A native call can finish after cancellation. See the guide for revocation, expiry and local unencrypted storage limits.
+- Baseline `585b596` had 246 passes and 15 skips. TDD first failed on the missing matcher, then missing device, runtime and CLI interfaces. Tests reproduced stale geometry arriving before match reset and rejection missing across two identically named games in separate databases. `pytest -q tests/integration/test_arrival_recognition.py` passed 22 cases. `pytest -q` passed 268 with 15 opt-in skips. `ruff check .`, `ruff format --check src tests` and validation of both fixture packs passed.
+- `NUMEN_TEST_VISION=1 pytest -q tests/hardware/test_camera.py` passed the model-only check with two device skips. A separate anonymous diagnostic on this Mac after camera permission received five frames. A local anonymous session reported voice active. Neither proves recognition. A temporary synthetic enrollment and camera stream exercised the live timer, real LangGraph, Piper Dmitri, a held in-memory sink and WebKit with the 3D avatar. The named caption appeared without a model call. Withdrawal stopped the sink and cleared the caption. No real biometric enrollment, recognition quality, end-to-end latency or combined performance results are claimed.
+
+## Continue development
+
+Read the [specification](docs/specs/numen-runtime-spec.en.md), [plan](2026-12-18-numen-implementation-plan.en.md) and [vision guide](docs/vision.md). Restore with `uv sync --locked --extra test --extra audio --extra vision`, activate `.venv` and repeat the checks above. Field validation requires consenting volunteers. Keep recognition off by default and preserve public-only shared speech. Task 8 covers organizer controls and authorized game actions. Task 9 covers evaluation and release validation.
+
+## Historical Task 7 record
+
+
 **Task 7 · Replaceable realtime embodiments** on `numen-task-7`. [Player guide](docs/presentation.md) · [12-second demo](docs/oracle-demo.mp4) · [Oracle still](docs/oracle.png). Task 8 has not started.
 
 ## Implemented through Task 7

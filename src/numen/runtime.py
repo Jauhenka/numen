@@ -28,6 +28,7 @@ from .contracts import (
     TurnResult,
 )
 from .graph import GraphDeps, build_graph
+from .identity import ArrivalMatcher
 from .memory import MemoryRecord, MemoryRepository, MemoryScope
 from .output import OutputCoordinator, ReplyStream
 from .policy import Audience, Policy
@@ -189,6 +190,8 @@ class Runtime:
         self.pending_reflection: ReflectionProposal | None = None
         self._worker: asyncio.Task | None = None
         self.camera_status = "off"
+        self._arrivals: ArrivalMatcher | None = None
+        self._named_greeting: tuple[str, tuple[str, str]] | None = None
         self._camera_reader: asyncio.Task | None = None
         self._camera_done = asyncio.Event()
 
@@ -199,10 +202,32 @@ class Runtime:
             self._camera_reader.cancel()
             await self._camera_done.wait()
 
-    async def watch_camera(self, provider: VisionProvider) -> None:
+    async def check_arrival(self):
+        """Withdraw a named greeting if its visit, consent or camera is gone."""
+        if not self._named_greeting:
+            return
+        turn, visit = self._named_greeting
+        if self._arrivals and self._arrivals.visit(self.clock()) == visit:
+            return
+        self._named_greeting = None
+        await self.output.cancel(turn)
+        screen = self.output.presentation
+        if screen and screen.frame.turn_id == turn and screen.frame.segment_id:
+            screen.cancel(turn)
+
+    async def watch_camera(
+        self, provider: VisionProvider, *, arrivals: ArrivalMatcher | None = None
+    ) -> None:
         """Consume semantic changes only. Provider failure leaves speech available."""
         if self._camera_reader is not None:
             raise RuntimeError("camera already active")
+        if arrivals is not None and (
+            arrivals.session != self.scope.session_id
+            or self.memory is None
+            or arrivals.store.repository.path != self.memory.path
+        ):
+            raise ValueError("arrival matcher outside runtime scope")
+        self._arrivals = arrivals
         tracks: set[str] = set()
 
         async def read():
@@ -230,6 +255,13 @@ class Runtime:
         self._camera_done.clear()
         self.camera_status = "active"
         await self.interrupt("camera enabled")
+
+        async def monitor():
+            while True:
+                await asyncio.sleep(0.1)
+                await self.check_arrival()
+
+        guard = asyncio.create_task(monitor()) if arrivals else None
         self._camera_reader = asyncio.create_task(read())
         try:
             await self._camera_reader
@@ -241,6 +273,13 @@ class Runtime:
         except Exception:  # noqa: BLE001 - camera diagnostics can contain private data
             self.camera_status = "failed"
         finally:
+            if guard:
+                guard.cancel()
+                await asyncio.gather(guard, return_exceptions=True)
+            if arrivals:
+                arrivals.close()
+                self._arrivals = None
+                await self.check_arrival()
             try:
                 for key in tracks:
                     await self.handle(
@@ -483,6 +522,15 @@ class Runtime:
                 recent = tuple(self._recent) if not audience.unknown_present else ()
                 reply = ReplyStream(self._voice_id, publish, self.clock, self._scene.workers)
                 self.timings = reply.timings
+                visit = None
+                if (
+                    self._arrivals
+                    and event.type == "tick"
+                    and len(self.state.tracks) == 1
+                    and not self.state.overflow
+                    and self.camera_status == "active"
+                ):
+                    visit = self._arrivals.visit(self.clock())
                 context = TurnContext(
                     event,
                     audience,
@@ -491,6 +539,7 @@ class Runtime:
                     reply,
                     recent,
                     listeners=listeners,
+                    arrival_name=visit[1] if visit else None,
                 )
                 if version != (self._scene.version, self._scene.interrupt):
                     context.preempted = True
@@ -575,6 +624,8 @@ class Runtime:
             ):
                 self._scene.onset = None
             self._scene.privacy_version = self._privacy_version
+            if current and context.proactive and context.valid and visit:
+                self._named_greeting = (turn_id, visit)
             for action in cues:
                 await self.output.submit(action)
                 if action.type == "speech.segment":
@@ -669,6 +720,7 @@ class Runtime:
         """Drain current-audience proposals once. Never rehydrate them on restart."""
         while True:
             await self._refresh()
+            await self.check_arrival()
             action = self.output.pop()
             if action is None:
                 return
