@@ -166,18 +166,28 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
         can_speak = (
             "speak" in behavior.affordances and not current.paused and not current.speaking
         )
+        opening = (
+            context.riddles
+            and context.riddles.opening_due
+            and context.event.type == "tick"
+            and current.proactive
+        )
+        # A first face match after the opening is still the same welcome.
+        # Once a guest has introduced themselves, new visits can greet immediately.
+        guest_visit = (
+            context.riddles and context.riddles.last_name and context.arrival_name is not None
+        )
+        arrival = not context.awaiting_match and should_initiate(
+            current,
+            context.event,
+            context.now,
+            introduction=bool(context.introduction or guest_visit),
+        )
         context.proactive = (
             can_speak
             and not context.preempted
-            and not context.awaiting_match
             and not context.defer_greeting
-            and should_initiate(
-                current,
-                context.event,
-                context.now,
-                introduction=bool(context.introduction)
-                or (context.riddles is not None and context.arrival_name is not None),
-            )
+            and (opening or arrival)
         )
         context.reacting = bool(
             context.reaction

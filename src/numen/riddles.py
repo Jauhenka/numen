@@ -32,6 +32,7 @@ class Line:
     offer: PublicRiddle | None = None
     solved: bool = False
     introduction: str | None = None
+    opening: bool = False
 
 
 _INTRO = re.compile(
@@ -46,6 +47,7 @@ class RiddleGame:
             normalized(name): (name, riddle) for riddle in riddles for name in riddle.names
         }
         self.last_name = None
+        self.opening_due = False
         self.offered = set()
         self.solved = set()
         self.pending = None
@@ -83,7 +85,7 @@ class RiddleGame:
                 return Line(f"С возвращением, {display}! {riddle.question}", offer=riddle)
             return Line(f"С возвращением, {display}! Твоя загадка всё ещё ждёт ответа.")
         if arrival_name == "" or not self.last_name:
-            return Line(opening)
+            return Line(opening, opening=not self.last_name)
         # A new anonymous track may belong to either guest.
         return Line(
             f"Вновь слышу шаги… Последнее имя, что хранит моё серебро, — {self.last_name}. Продолжим?"

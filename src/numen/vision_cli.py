@@ -284,6 +284,8 @@ async def camera_session(runtime, args):
         else:
             print("Camera off.", file=sys.stderr)
 
+    if getattr(args, "input", None) == "voice" and runtime.riddles and not runtime.memory:
+        runtime.riddles.opening_due = True
     watcher = asyncio.create_task(watch())
     timer = asyncio.create_task(runtime.run_timer(stop))
     if hasattr(signal, "SIGUSR1"):

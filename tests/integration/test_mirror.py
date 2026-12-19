@@ -511,3 +511,66 @@ async def test_cat_shown_during_a_long_riddle_waits_for_the_last_word(during):
     await game.handle(event("tick"))
     assert not game.output.speech_pending
     assert "пирожок" in await say(game, "Останемся стоять")
+
+
+async def test_initial_name_question_survives_lost_match_while_voice_loads():
+    from numen.identity import Embedding, SessionFaces
+
+    now = 1.0
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    game.camera_status = "active"
+    game._arrivals = faces = SessionFaces("play", confirmed=True)
+    await game.handle(event("presence.entered", track_id="first"))
+    for _ in range(4):
+        now += 0.5
+        faces.observe(Embedding(track_id="first", at_s=now, values=(1, 0)))
+    await game.handle(event("tick"))
+    assert game.output.speech_pending
+    faces.reset()
+    await game.check_arrival()
+    assert game.output.speech_pending
+    await game.handle(event("presence.left", track_id="first"))
+    await game.handle(event("presence.entered", track_id="second"))
+    assert "Назови своё имя" in (await deliver(game)).text
+    for _ in range(4):
+        now += 0.5
+        faces.observe(Embedding(track_id="second", at_s=now, values=(1, 0)))
+    await game.handle(event("tick"))
+    assert not game.output.speech_pending
+    assert "два стула" in await say(game, "Я Евген")
+
+
+async def test_voice_launch_asks_name_once_even_before_face_tracking(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from numen import vision_cli
+
+    (tmp_path / "face_detection_yunet_2023mar.onnx").touch()
+    args = SimpleNamespace(
+        input="voice", camera="on", recognize_arrivals=False, vision_models=tmp_path
+    )
+    now = 1.0
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    enter = asyncio.Event()
+    visible = asyncio.Event()
+
+    async def frames(self, **kwargs):
+        from numen.providers.vision import Face
+
+        yield []
+        await enter.wait()
+        yield [Face(x=0, y=0, confidence=0.99)]
+        visible.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(vision_cli.Device, "frames", frames)
+    async with vision_cli.camera_session(game, args):
+        async with asyncio.timeout(2.5):
+            await game.output.ready.wait()
+        assert "Назови своё имя" in (await deliver(game)).text
+        enter.set()
+        await asyncio.wait_for(visible.wait(), 1)
+        now += 3
+        await game.handle(event("tick"))
+        assert not game.output.speech_pending

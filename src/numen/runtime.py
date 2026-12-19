@@ -202,6 +202,7 @@ class Runtime:
         self.camera_status = "off"
         self.objects = ObjectFocus(self._behavior.object_reactions)
         self._object_turn = None
+        self._public_turn = None
         self._arrivals: ArrivalMatcher | SessionFaces | None = None
         self._quest_stage = None
         self._named_greeting: tuple[str, tuple[str, str]] | None = None
@@ -209,6 +210,8 @@ class Runtime:
         self._camera_done = asyncio.Event()
 
     def _acknowledge(self, ack):
+        if ack.turn_id == self._public_turn and ack.status != "segment.started":
+            self._public_turn = None
         if (
             self._object_turn
             and ack.turn_id == self._object_turn[0]
@@ -441,6 +444,7 @@ class Runtime:
             state = self._scene.live or self.state
             if (
                 not state.tracks
+                and not (self.riddles and self.riddles.opening_due)
                 and not self.objects.pending(self.clock())
                 and state.expression == "idle"
                 and state.baseline == state.affect == state.mood
@@ -494,12 +498,11 @@ class Runtime:
             return await self._turn(event, self._scene.audience, version)
 
     def _playing_public_reaction(self):
-        # A photo can cover the viewer's face. Only the standalone, public
-        # object line may survive track changes, never a personal greeting.
+        # Both the opening question and the cat warning are public. A named
+        # greeting still belongs to a specific visit and must stop on loss.
         return bool(
-            self._object_turn
-            and self._object_turn[1].hold_s
-            and self._scene.queued_greeting == self._object_turn[0]
+            self._public_turn
+            and self._scene.queued_greeting == self._public_turn
             and self.output.speech_pending
             and self.camera_status == "active"
             and self.memory is None
@@ -727,11 +730,18 @@ class Runtime:
                     self._scene.active = None
                 updated = context.character
                 current = version == (self._scene.version, self._scene.interrupt)
+                public_opening = (
+                    context.proactive
+                    and context.riddle_line is not None
+                    and context.riddle_line.opening
+                    and self.memory is None
+                )
                 if context.reacting and reaction != self.objects.pending(self.clock()):
                     current = False
                 if (
                     (encounter or (guests and visit))
                     and not context.reacting
+                    and not public_opening
                     and self._solo_visit() != visit
                 ):
                     current = False
@@ -831,8 +841,12 @@ class Runtime:
             if current and context.reacting and context.valid:
                 if not reaction.hold_s:
                     self.objects.mark(reaction, self.clock())
+                else:
+                    self._public_turn = turn_id
                 self._object_turn = (turn_id, reaction)
                 self._scene.queued_greeting = turn_id
+            elif current and public_opening and context.valid:
+                self._public_turn = turn_id
             elif (
                 current
                 and (context.proactive or token or encounter or (guests and visit and visit[1]))
@@ -842,6 +856,7 @@ class Runtime:
                 self._quest_stage = context.quest_stage
                 self._named_greeting = (turn_id, visit)
             if current and context.riddle_line:
+                self.riddles.opening_due = False
                 line = context.riddle_line
                 if line.introduction:
                     self.riddles.last_name = line.introduction
