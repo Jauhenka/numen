@@ -24,7 +24,7 @@ mkdir -p .tools/vision
 (
   set -e
   cd .tools/vision
-  for asset in face_detection_yunet/face_detection_yunet_2023mar.onnx face_recognition_sface/face_recognition_sface_2021dec.onnx
+  for asset in face_detection_yunet/face_detection_yunet_2023mar.onnx face_recognition_sface/face_recognition_sface_2021dec.onnx object_detection_nanodet/object_detection_nanodet_2022nov.onnx
   do
     file=${asset##*/}
     if ! test -f "$file"; then
@@ -36,7 +36,7 @@ mkdir -p .tools/vision
 NUMEN_TEST_VISION=1 pytest -q tests/hardware/test_camera.py
 ```
 
-The test uses a blank image and synthetic landmarks. It never opens the camera. Runtime startup verifies [SHA-256](vision-checksums.txt) before loading either model from the operator directory (`--vision-models DIR`). No automatic model download. OpenCV's [CPU detector and recognizer APIs](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html) support the two separate paths below. The Zoo directories include the [YuNet MIT notice](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE) and [SFace Apache 2.0 notice](https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE). Review the [wheel and native component notices](https://pypi.org/project/opencv-python-headless/) before distribution. No weights ship in Git.
+The test uses a blank image and synthetic landmarks. It never opens the camera. Runtime startup verifies [SHA-256](vision-checksums.txt) before loading each model from the operator directory (`--vision-models DIR`). No automatic model download. OpenCV's [CPU detector and recognizer APIs](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html) support the two separate paths below. The Zoo directories include the [YuNet MIT notice](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE) and [SFace Apache 2.0 notice](https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE). Review the [wheel and native component notices](https://pypi.org/project/opencv-python-headless/) before distribution. No weights ship in Git.
 
 ## Anonymous presence
 
@@ -66,13 +66,48 @@ Each command requires the participant to type `I CONSENT` on an interactive term
 
 [IdentityStore](../src/numen/identity.py) accepts time-limited game and player consent. Check-in waits for three stable, high-confidence detections and spaces samples by at least 0.5 s. Multiple faces abort. A lost or displaced face after sampling also aborts. Matching compares normalized vectors by maximum cosine per player. Initial settings require 0.55 similarity, a 0.10 lead over the next player, and two consistent votes 0.25–2 s apart on one track. These settings are uncalibrated. There is no liveness or spoof detection. A miss or tie grants nothing. Use manual identification when uncertain.
 
+## Prepare the Oracle before play
+
+Stop the Oracle. Use [Prepare-Oracle.command](../scripts/Prepare-Oracle.command) on this Mac or run `numen identity prepare --db "$DB" --session mirror`. This opens a local Tk window and needs the vision extra, YuNet and SFace. The editor uses no camera, model server or network. The Mac launchers share the same game directory and session. Use a new private `NUMEN_GAME_DIR` with both launchers for a separate game.
+
+1. Obtain the player's permission for this use of their portraits, local facial comparisons, public role, greetings and quest progress before selecting photos. Explain the one-year limit, possible misidentification, withdrawal and anonymous option. Ask separately about remembering public dialogue. Entry permission alone does not cover importing someone's photos.
+2. Choose **1–8 JPEG or PNG photos**, up to 16 MiB each, showing only that player. Use bright, sharp portraits with a fully visible face, ideally including a look similar to the costume. Keep originals outside the repository. Numen reads each file in memory and leaves the source untouched. It requires one high-confidence face per photo, a complete crop at least 90 pixels across both dimensions after resizing, and consistent face vectors. A failed import saves no new profile.
+3. Fill in the character. Use a unique ASCII ID such as `moon-1` for withdrawal. The spoken name accepts up to 32 letters including spaces and hyphens. Background takes up to 600 characters. Each other authored line takes up to 200. Use the language you want spoken. The optional greeting must contain `{name}` once. Leave it blank for a line based on the Oracle’s feelings. The Oracle shows joy for love, anger for hate, fear for fear and curiosity for neutral greetings.
+4. For a riddle, fill all three quest fields. Leave them all blank for a character without a quest. Everything here must be safe to say in a public room, including the reward. Only check the permissions the player granted. Save, keep the ID and repeat for other players. Duplicate IDs, names and likely duplicate live matches are rejected. No automatic upgrade of an earlier check-in. To replace an enrollment, first [revoke it](#end-play-or-withdraw). This erases its history.
+5. Close the editor, then start [Numen-Introductions.command](../scripts/Numen-Introductions.command). Follow the [launch steps](#play-on-this-mac). A prepared player can wait quietly for a greeting. One person at a time, with a clear view of their face. The two-second arrival delay and 60-second greeting cooldown still apply. An unrecognized person can decline a new introduction. Recognition can be wrong, particularly with masks, unusual lighting or makeup.
+
+| Example field | Value |
+| --- | --- |
+| Spoken game name | Луна Севера |
+| Oracle’s feeling | fear |
+| Public backstory | Смотритель маяка. Однажды разбила волшебное зеркало. |
+| Greeting | {name}… Ты снова здесь? Пощади моё стекло! |
+| Offer and question | Назови ответ и узнаешь, где клад. Что бежит без ног? |
+| Accepted answers | река \| вода |
+| Spoken reward | Клад под старым дубом у маяка. |
+
+Say **«Загадка»** or **“Riddle”** to request or repeat the offer, even during the greeting cooldown. Wait for it to finish. Try **«Ответ — река»** or simply **«Река»**. Use `|` for up to ten accepted alternatives. Matching ignores case, punctuation, extra whitespace and ё versus е. An explicit wrong answer starting with «Ответ» or “Answer” gets a retry cue. Other unmatched phrases go to normal conversation. The Oracle checks answers in code. The dialogue model receives public character details during an eligible solo turn. The configured answers and reward stay out of the prompt. Spoken answers and delivered rewards may subsequently appear in consented dialogue history. The model can still guess or invent information.
+
+The offer and solution advance only after full delivery while the same player remains matched. Interruptions allow a retry. The solved state survives restarts. This is one spoken riddle per profile with no inventory or external effects. The profile and progress live beside the templates in the local owner-only, unencrypted identity database. No photos are saved by Numen. Withdrawal, game end, replacement, reset and expiry remove the linked records. No private or faction access follows from matching. Only use the controlled-area setup with the current visitor typing or using push-to-talk.
+
+## Object reactions
+
+The Mac play launcher enables `--objects` with `--camera on`. For an anonymous camera without facial comparisons or stored profiles, use `numen run --character characters/oracle --camera on --objects --present head --open-screen`. Ask everyone in view first. Stop both kinds of vision with `/camera-off`. The optional [OpenCV Zoo NanoDet Plus model](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) uses the same camera worker as face detection. See the [upstream notice](https://github.com/opencv/opencv_zoo/blob/main/models/object_detection_nanodet/LICENSE) and [model setup](#provision-the-optional-cpu-models). Missing or failed object inference leaves face tracking available.
+
+Edit `behavior.object_reactions` in the [Oracle pack](../characters/oracle/pack.yaml) before launch. Each rule selects a label, exact spoken line, expression, priority (1–10) and optional `cooldown_s`. The supplied pack reacts to cats, dogs, birds, knives, books and clocks. You can also add `cup` or `bottle` rules. A cat draws a joyful look and an observation about mirrors. A knife takes priority and frightens the Oracle. Test with pictures. Objects are theatrical cues only. False detections and missed objects are possible.
+
+The detector samples at most once per 300 ms. Two sightings above the score cutoff of 0.45 activate one smoothed gaze target. The highest priority wins, with confidence breaking ties. A second without evidence clears the target. Speech and pause take priority. An idle graph tick can trigger an authored line once per continuous sighting, with an eight-second gap across objects and a default 60-second cooldown per class. A new run resets object attention. Objects never count as listeners, trigger biometric matching or enter player history. No images enter LangGraph. A picture or screen can also trigger recognition. Two objects of one kind can exchange focus.
+
+To check locally without opening the camera, set `NUMEN_CAT_IMAGE` to the path of a cat photo and run `NUMEN_TEST_VISION=1 NUMEN_CAT_IMAGE="/path/to/cat.png" pytest -q tests/hardware/test_camera.py`. Leave `NUMEN_CAMERA_CONSENT` unset.
+
+
 ## Introduce yourself to the Oracle
 
 This option replaces the separate check-in ceremony for a controlled, one-visitor-at-a-time game. The operator confirms the room setup once at launch. Players answer the character directly. Existing check-in and arrival-only grants do **not** enable dialogue storage.
 
 Before anyone enters, explain how this room works and offer a route to play anonymously outside the matching area. For example, post this notice at the entrance.
 
-> This room uses a camera to compare faces locally during play. Giving the Oracle a game name saves a face template, your game name and our conversation for up to two hours or until the game ends, whichever comes first. The Oracle may speak or display those words again. Recognition can be wrong. Please use fictional details. No audio or images are recorded. Ask the organizer to forget you or to play without the camera.
+> This room uses a camera to compare faces locally during play. Giving the Oracle a game name saves a face template, your game name and our conversation for up to one year (365 days) or until the game ends, whichever comes first. The Oracle may speak or display those words again. Recognition can be wrong. Please use fictional details. No audio or images are recorded. Ask the organizer to forget you or to play without the camera.
 
 Update the duration if you change it. Use this mode only where everyone entering has knowingly opted in to comparison. A camera cannot establish permission. It can sample a bystander. Stop capture if the room becomes uncontrolled. A refusal to give a name means no new enrollment. Temporary comparisons continue in this room while the camera is on.
 
@@ -83,7 +118,7 @@ With the audio, vision and presentation extras and local models provisioned, ope
 1. The organizer types `ALL OPTED IN` once for that run. Keep other people away from the camera and microphone. Only the current visitor should use the input.
 2. Enter alone and face the camera. Wait for the Oracle to finish asking your name. Press Return in Terminal, say “Меня зовут Луна” or your chosen game name, and press Return again. Keep facing the camera for another two seconds. A name can also be typed in text mode.
 3. If the Oracle repeats the name, the introduction succeeded. Talk using Return to start and finish each utterance. Say “Нет, спасибо” instead of a name for anonymous conversation. An unclear answer can be declined. Leave the camera view completely before another visitor approaches.
-4. Use `/camera-off` to disable capture, Ctrl-C to stop the runtime, and the same launcher to resume the game. Expiration continues while stopped. [End-Oracle-Game.command](../scripts/End-Oracle-Game.command) asks for `END GAME`, then clears the game's enrollment and introduction dialogue. Stop the runtime first.
+4. Use `/camera-off` to disable capture, Ctrl-C to stop the runtime, and the same launcher to resume the game. Expiration continues while stopped. [End-Oracle-Game.command](../scripts/End-Oracle-Game.command) asks for `END GAME`, then clears the game's enrollments, cast profiles, quest progress and dialogue. Stop the runtime first.
 
 The launchers use session `mirror` in `~/Library/Application Support/Numen/Oracle/game.sqlite`. Set `NUMEN_GAME_DIR` for a different private folder. Do not reuse an active game for a different group. The earlier demo's temporary game and its grants stay separate.
 
@@ -108,7 +143,7 @@ numen identity end --db "$DB" --session mirror
 - The camera collects three fresh, mutually consistent face samples after the answer. No pre-answer probe is retained for registration. Losing the track, ambiguous votes, a second face, interruption or game maintenance can cancel the attempt. A new solo encounter can get an introduction question during the usual greeting cooldown. Recognized greetings keep the pack's cooldown.
 - The protected local identity sidecar stores each enrolled visitor's public game conversation separately by character and enrollment. It includes the question, the accepted name response, subsequent submitted dialogue and confirmed character output. Failed or undelivered audio is not assumed to have been heard. Context is used only in this mode during an eligible visit. The prompt includes recent and lexically relevant older lines within a byte budget. It does not contain the face template or enrollment token. No private or faction authorization follows from being recognized.
 - The operator must ensure that only the current visitor can use push-to-talk or typed input. Continuity checks cannot distinguish an off-camera speaker. The screen and speaker are public. Keep secrets out of these exchanges.
-- `--introduction-minutes` sets a fixed lifetime of 1–1440 minutes from introduction, default 120. Restarting or speaking does not renew it. Expiration blocks access immediately on recheck. The running introduction monitor or the next identity-store access purges expired records. No process runs while Numen is closed. Changes to existing permissions can disarm recognition until the next launch. End, reset, replacement and revocation clear linked dialogue. Backups, previously heard speech and external recordings remain outside this process. Keep the private directory out of backups and sync. The ordinary game export omits this sidecar.
+- `--introduction-minutes` sets a fixed lifetime of 1–525600 minutes from introduction, default 365 days. Restarting or speaking does not renew it. Expiration blocks access immediately on recheck. The running introduction monitor or the next identity-store access purges expired records. No process runs while Numen is closed. Changes to existing permissions can disarm recognition until the next launch. End, reset, replacement and revocation clear linked dialogue. Backups, previously heard speech and external recordings remain outside this process. Keep the private directory out of backups and sync. The ordinary game export omits this sidecar.
 
 
 ## Automatic recognition on arrival
@@ -134,7 +169,7 @@ numen run --character characters/oracle --db "$DB" --session winter \
 
 The local YuNet/SFace worker checks eligibility before embedding. Sampling requires three stable detections, confidence at least 0.9 and a complete crop of at least 90 × 90 pixels. It samples at most twice per second. Multiple faces, missing or unstable tracks and unsuitable crops reset the vote. Two consistent solo votes must meet the existing threshold and margin. An unmatched probe is discarded. A live match expires after 1.25 seconds without fresh evidence. A change to the eligible roster, revocation, expiry or inability to verify permission disarms matching on recheck. Restart after confirming the area again. Detection can continue anonymously.
 
-Only the consenting public alias is available for the greeting. No probe or identity token enters the dialogue prompt, character checkpoint or player protocol. The camera can miss people and matches can be wrong. The operator controls the area. There is no liveness check. A pending native operation may finish and already spoken words cannot be withdrawn.
+For an ordinary live enrollment, the greeting uses only the approved alias. A prepared character can also have a relationship and riddle. No probe or identity token enters the dialogue prompt, character checkpoint or player protocol. The camera can miss people and matches can be wrong. The operator controls the area. There is no liveness check. A pending native operation may finish and already spoken words cannot be withdrawn.
 
 
 ## End play or withdraw
@@ -144,7 +179,7 @@ numen identity end --db "$DB" --session winter
 numen identity revoke --db "$DB" --session winter --player p1
 ```
 
-- Run `identity end` at game end. This deletes all templates and their linked introduction dialogue in that game. Separately authored fictional records remain. Exiting a character allows another visit in the same game. Consent also expires after the specified interval (default 120 minutes, range 1–1440). Expired rows are ineligible and removed on the next identity-store access. There is no background janitor.
+- Run `identity end` at game end. This deletes all templates and their linked profiles, quests and dialogue in that game. Separately authored fictional records remain. Exiting a character allows another visit in the same game. Consent also expires after the specified interval (default 365 days, range 1–525600 minutes). Expired rows are ineligible and removed on the next identity-store access. There is no background janitor.
 - Use `identity revoke` on withdrawal. It also removes tagged memories and relationships across the game's characters and clears game checkpoints. `session delete-subject` does the same. `session reset` or `session delete` clears the whole game including enrollment. Stop active play first. A conflicting SQLite writer can cause a busy error. Retry after it finishes and verify completion.
 - The `.identity.sqlite` sidecar is separate, local, owner-only (0600 on POSIX) and unencrypted. Protect the directory, the account and the disk. Exclude it from sync and backups. Session export omits templates. No raw camera recordings, embeddings in diagnostics or cross-game searches. Deletion cannot recall prior exports, backups, already delivered speech or untagged mentions in arbitrary fiction.
 

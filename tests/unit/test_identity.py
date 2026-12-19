@@ -195,3 +195,50 @@ def test_out_of_order_observation_cannot_supply_a_vote(store):
     assert store.recognize("game", sample(5)).player_id is None
     assert store.recognize("game", sample(1)).player_id is None
     assert store.recognize("game", sample(2)).player_id is None
+
+
+@pytest.mark.parametrize(
+    "count,confidence,width",
+    [(0, 1, 100), (2, 1, 100), (1, 0.85, 100), (1, 0.95, 70), (1, 0.95, 310)],
+)
+def test_photo_requires_single_suitable_face(count, confidence, width):
+    from types import SimpleNamespace
+
+    from numen.providers.vision import Face, photo_sample
+
+    model = SimpleNamespace(
+        detect=lambda _: [(Face(x=0, y=0, confidence=confidence), (20, 20, width, 120))] * count
+    )
+    image = SimpleNamespace(shape=(320, 320, 3))
+    with pytest.raises(ValueError):
+        photo_sample(model, image)
+    model.detect = lambda _: [(Face(x=0, y=0, confidence=0.95), (20, 20, 100, 120))]
+    model.embed = lambda *_: (1.0, 0.0)
+    assert photo_sample(model, image).values == (1.0, 0.0)
+
+
+def test_form_parses_optional_fields():
+    from numen.cast_editor import read_form
+
+    data = {
+        "name": "Луна",
+        "relation": "love",
+        "greeting": "",
+        "background": "Маг",
+        "question": "",
+        "answers": "",
+        "reward": "",
+    }
+    assert read_form(data).quest is None
+    with pytest.raises(ValueError):
+        read_form(data | {"question": "Кто?"})
+    card = read_form(data | {"question": "Кто?", "answers": "а | б", "reward": "Приз"})
+    assert card.quest.answers == ("а", "б")
+
+
+def test_direct_enrollment_cannot_extend_beyond_a_year(store):
+    with pytest.raises(ValueError):
+        store.enroll(
+            "game", "a", consent(expires_at=NOW + timedelta(days=365, seconds=1)), [sample()]
+        )
+    assert not store.has_consent("game", "a")

@@ -13,6 +13,25 @@ persona:
   opening: Кто потревожил мой покой?
 behavior:
   proactive: true
+  object_reactions:
+    - label: cat
+      priority: 6
+      emotion: joy
+      text: "Кошка! Вот кто видит обе стороны зеркала. Проследи, у какой двери она сядет."
+    - label: knife
+      priority: 10
+      emotion: fear
+      text: "Убери клинок! Сталь оставляет на серебре шрамы, которые помнят века."
+    - label: dog
+      priority: 4
+      emotion: curiosity
+      text: "Пёс чует то, чего не видно в зеркале. Слышишь, как стихли тени?"
+    - label: book
+      text: "Книга… Старые клятвы ищи на полях, между строк их пишут лишь трусы."
+    - label: clock
+      text: "Часы! Когда стрелки сойдутся в полночь, зеркало ответит на один вопрос."
+    - label: bird
+      text: "Птица у зеркала приносит весть. Прислушайся к ветру."
   greeting_cooldown_seconds: 60
   arrival_delay_seconds: 2
   max_response_tokens: 150

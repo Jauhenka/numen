@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from pydantic import AwareDatetime, Field, StrictBool, field_validator
 
+from .cast import YEAR_MINUTES, CastProfile, Encounter, PublicName
 from .contracts import Identifier, Record, SchemaVersion
 from .knowledge import words
 from .memory import MemoryRepository
@@ -25,7 +26,7 @@ class ConsentRecord(Record):
     player_id: Identifier
     purpose: Literal["game.face_check_in"] = "game.face_check_in"
     # An explicit additional grant for live matching and public spoken greetings.
-    arrival_name: ArrivalName | None = None
+    arrival_name: PublicName | None = None
     dialogue: StrictBool = False
     granted: StrictBool
     granted_at: AwareDatetime
@@ -37,6 +38,7 @@ class ConsentRecord(Record):
             and self.session_id == session
             and self.player_id == player
             and self.granted_at <= now < self.expires_at
+            and self.expires_at.timestamp() - self.granted_at.timestamp() <= YEAR_MINUTES * 60
         ):
             raise ValueError("active game and player consent required")
 
@@ -174,6 +176,26 @@ class IdentityStore:
             ),
         )
         self.matcher.reset()
+
+    def cast(self, session, character, token):
+        now = self.repository.clock().timestamp()
+        row = self.db.execute(
+            """SELECT profile,stage FROM identity.cast_profiles
+            JOIN identity.enrollments USING(session,token)
+            WHERE session=? AND character=? AND token=? AND granted<=? AND expires>?""",
+            (session, character, token, now, now),
+        ).fetchone()
+        if row:
+            return Encounter(profile=CastProfile.model_validate_json(row[0]), stage=row[1])
+
+    def advance_quest(self, session, character, token, stage):
+        now = self.repository.clock().timestamp()
+        self.db.execute(
+            """UPDATE identity.cast_profiles SET stage=?
+            WHERE session=? AND character=? AND token=? AND stage=? AND token IN
+            (SELECT token FROM identity.enrollments WHERE session=? AND granted<=? AND expires>?)""",
+            (stage, session, character, token, stage - 1, session, now, now),
+        )
 
     def allows_dialogue(self, session, token):
         now = self.repository.clock().timestamp()
@@ -352,6 +374,7 @@ class ArrivalMatcher:
         self.matcher.reset()
         self._track = None
         self._token = None
+        self._quest = None
         self._at = None
 
     def close(self):
@@ -379,6 +402,30 @@ class ArrivalMatcher:
         self._token = match.player_id
         self._at = sample.at_s
         return match
+
+    def encounter(self, character, now):
+        if self.name(now):
+            return self.store.cast(self.session, character, self._token)
+
+    def expect_stage(self, action, stage, revoked):
+        self._quest = (action.action_id, self._token, stage, revoked)
+
+    def acknowledge_stage(self, ack, character, now):
+        if (
+            not self._quest
+            or ack.action_id != self._quest[0]
+            or ack.status == "segment.started"
+        ):
+            return
+        _, token, stage, revoked = self._quest
+        self._quest = None
+        if (
+            ack.status == "segment.completed"
+            and not revoked.is_set()
+            and self.name(now)
+            and token == self._token
+        ):
+            self.store.advance_quest(self.session, character, token, stage)
 
     def visit(self, now: float) -> tuple[str, str] | None:
         name = self.name(now)

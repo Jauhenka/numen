@@ -1,5 +1,28 @@
 # Numen project state
 
+**Task 7 follow-up · Prepared characters, riddles and object reactions** on `numen-encounters`. [Prepare a character](scripts/Prepare-Oracle.command) · [Play](scripts/Numen-Introductions.command) · [Setup and examples](docs/vision.md#prepare-the-oracle-before-play) · [End game](scripts/End-Oracle-Game.command).
+
+## Implemented functionality and decisions
+
+- New enrollments and introductions default to a fixed 365 days (525600 minutes maximum), subject to earlier withdrawal or end of game. Existing deadlines stay unchanged. The spoken invitation and operator notices reflect the duration. Previously granted permissions do not expand.
+- `numen identity prepare` opens a private, offline Tk editor targeting the Oracle. An organizer confirms permission, selects 1–8 solo portraits, supplies an ID, name, public profile, feeling (neutral, love, hate or fear), optional greeting and optional riddle. Dialogue retention needs its own grant. The Mac launchers use the same local `mirror` session. The editor never opens a camera. The OpenCV provider extracts local templates. No photos enter the database or Git. Failed batches roll back and existing enrollments cannot be silently overwritten by imports.
+- The protected identity database scopes the profile and progress by session, character and enrollment. Cleanup follows enrollment deletion. A stable solo visit can trigger a personal greeting. Authored lines and public profile context enter the real LangGraph workflow as transient turn context. Matching grants no private access. Offer and reward transitions require successful, unrevoked delivery to the same visit. An exact normalized answer or explicit alternative can solve the riddle. No model-selected game actions. Added fear and anger to the two visual adapters.
+- The Mac play script adds `--objects`. A replaceable, checksum-verified local [NanoDet](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) adapter shares the camera thread. The [Oracle pack](characters/oracle/pack.yaml) supplies priorities, expressions and Russian lines for cats, dogs, birds, knives, clocks and books. Cup and bottle can be configured too. One transient gaze target is smoothed outside the graph. The graph arbitrates speech on ticks. Objects never join the audience, start a face enrollment or enter player history. Device failure, interruption, loss, cooldowns and camera shutdown have explicit paths.
+
+## Verification and limitations
+
+- TDD reproduced the two-hour default, missing profile, photo, expression and object paths, and an overlong direct grant. Tests cover expiry, cleanup, rejection of mixed/duplicate faces, scope, stale visits, revocation before playback, interruption, restart, gaze, speaker priority and detector failure. `pytest -q` passed 338 tests with 18 opt-in skips in 23.41 seconds. Ruff lint and formatting passed. The Oracle pack validated. Rebuilt the local Three.js bundle. Three opt-in WebKit checks passed.
+- Local checksums matched for all three vision models. `NUMEN_TEST_VISION=1 NUMEN_CAT_IMAGE=.tools/chelsea.png pytest -q tests/hardware/test_camera.py` passed 4 with 2 live tests skipped. The [scikit-image cat sample](https://github.com/scikit-image/scikit-image/blob/v0.24.0/skimage/data/chelsea.png) yielded a cat score of 0.576. Repeated still frames through a simulated camera with real inference drove active gaze and the joyful cat line. Blank image import was rejected. The Mac Tk form saved a temporary profile using an injected synthetic face vector and the database reopened correctly.
+- A temporary game with a synthetic visitor and final transcripts exercised the existing Qwen 35B, local Piper and an in-memory sink. The Oracle greeted Луна with fear, asked the riddle and answered a backstory question about the lighthouse. After reopening the game, «Ответ: река» produced «Клад под дубом.» and completed the quest. The reward was absent from the earlier model request. No personal portraits, live devices or actual game records were used.
+- These are functional checks only. Real portrait-to-camera accuracy, room lighting, live cats/props, acoustic behavior, throughput and latency with all models running remain unvalidated. One target can switch between same-class objects. Matching can fail or accept a picture. A shared microphone cannot establish who spoke. Public lines may be overheard and dialogue recall can be inaccurate. Keep secrets out of player profiles and rewards. Storage is owner-only and unencrypted. Inactive games purge expired data on next identity-store access. The editor adds new profiles only. Replacing an existing enrollment requires withdrawal and loses its history.
+
+## Continue development
+
+Read the [product spec](docs/specs/numen-runtime-spec.en.md), [plan](2026-12-18-numen-implementation-plan.en.md) and [vision guide](docs/vision.md). Run `uv sync --locked --extra test --extra audio --extra vision`, activate `.venv`, then run `pytest -q`, `ruff check .` and `ruff format --check src tests`. Keep hardware checks opt-in. Task 8 organizer controls and authorized actions and Task 9 field verification and release documentation remain pending.
+
+## Historical introductions record
+
+
 **Task 7 follow-up · Conversational introductions and game-scoped recall** on `numen-introductions`. [Setup, entry notice and privacy](docs/vision.md#introduce-yourself-to-the-oracle) · [Start or resume on macOS](scripts/Numen-Introductions.command) · [End the game](scripts/End-Oracle-Game.command). Task 8 remains pending.
 
 ## Implemented and decisions

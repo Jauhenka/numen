@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
+from .cast import YEAR_MINUTES, duration
 from .identity import ArrivalMatcher, ArrivalName, ConsentRecord, IdentityStore, check_in
 from .introductions import Introductions
 from .memory import MemoryRepository, MemoryScope
@@ -17,6 +18,11 @@ from .providers.vision import Camera, Device
 
 
 def add_commands(commands, run):
+    run.add_argument(
+        "--objects",
+        action="store_true",
+        help="track and react to configured objects on the camera feed",
+    )
     run.add_argument(
         "--camera", choices=("off", "on"), default="off", help="anonymous gaze by default"
     )
@@ -38,26 +44,26 @@ def add_commands(commands, run):
     run.add_argument(
         "--introduction-minutes",
         type=int,
-        default=120,
-        help="fixed lifetime from introduction, 1–1440 minutes",
+        default=YEAR_MINUTES,
+        help="fixed lifetime from introduction, 1–525600 minutes",
     )
     run.add_argument("--vision-models", type=Path, default=Path(".tools/vision"))
     identity = commands.add_parser("identity", help="attended local face check-in")
     operations = identity.add_subparsers(dest="operation", required=True)
-    for operation in ("enroll", "check", "revoke", "end"):
+    for operation in ("enroll", "check", "revoke", "end", "prepare"):
         parser = operations.add_parser(operation)
         parser.add_argument("--db", type=Path, required=True)
         parser.add_argument("--session", required=True)
-        if operation != "end":
+        if operation not in ("end", "prepare"):
             parser.add_argument("--player", required=True)
-        if operation in ("enroll", "check"):
+        if operation in ("enroll", "check", "prepare"):
             parser.add_argument("--vision-models", type=Path, default=Path(".tools/vision"))
         if operation == "enroll":
             parser.add_argument(
                 "--arrival-name",
                 help="opt into automatic matching and public greetings using this game name",
             )
-            parser.add_argument("--minutes", type=int, default=120)
+            parser.add_argument("--minutes", type=int, default=YEAR_MINUTES)
 
 
 async def identity_command(args):
@@ -65,13 +71,18 @@ async def identity_command(args):
     interactive = operation in ("enroll", "check")
     if interactive and not sys.stdin.isatty():
         raise ValueError("face check-in requires interactive consent")
-    if operation != "enroll" and not args.db.is_file():
+    if operation not in ("enroll", "prepare") and not args.db.is_file():
         raise ValueError("session database does not exist")
     MemoryScope(
         session_id=args.session, character_id="check", subject_id=getattr(args, "player", None)
     )
     with MemoryRepository(args.db) as repo:
         ids = IdentityStore(repo)
+        if operation == "prepare":
+            from .cast_editor import prepare
+
+            prepare(ids, args.session, args.vision_models)
+            return
         if operation == "end":
             ids.end_session(args.session)
             print("Game face enrollment ended.", file=sys.stderr)
@@ -81,8 +92,8 @@ async def identity_command(args):
             print("Revoked and deleted subject data.", file=sys.stderr)
             return
         enroll = operation == "enroll"
-        if enroll and not 1 <= args.minutes <= 1440:
-            raise ValueError("choose 1–1440 minutes")
+        if enroll and not 1 <= args.minutes <= YEAR_MINUTES:
+            raise ValueError("choose 1–525600 minutes")
         name = getattr(args, "arrival_name", None)
         if name is not None:
             try:
@@ -108,7 +119,7 @@ async def identity_command(args):
         if enroll:
             print(
                 f"Store three face templates locally for comparisons with consenting players in this game. "
-                f"Permission ends at game end or after {args.minutes} minutes, whichever comes first. "
+                f"Permission ends at game end or after {duration(args.minutes)}, whichever comes first. "
                 "The organizer can revoke and erase your templates and tagged memories.",
                 file=sys.stderr,
             )
@@ -192,7 +203,7 @@ async def camera_session(runtime, args):
         if introductions:
             print(
                 f"One visitor at a time. Before entry, explain local face comparison and the anonymous alternative. "
-                f"Giving a game name saves a face template and public dialogue for {args.introduction_minutes} minutes "
+                f"Giving a game name saves a face template and public dialogue for {duration(args.introduction_minutes)} "
                 "or until game end. Conversations can be recalled aloud. Only this visitor may type or use push-to-talk.",
                 file=sys.stderr,
             )
@@ -224,10 +235,21 @@ async def camera_session(runtime, args):
             arrivals = ArrivalMatcher(store, args.session, confirmed=True, notify=notify)
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
+    detector = None
+    if getattr(args, "objects", False) and runtime.objects.rules:
+        from .providers.objects import NanoDet
+
+        try:
+            detector = NanoDet(args.vision_models)
+            print("Local object tracking ON.", file=sys.stderr)
+        except Exception:  # noqa: BLE001 - optional native backend
+            print("Object detector unavailable. Continuing with faces.", file=sys.stderr)
     provider = Camera(
         runtime.scope.session_id,
         runtime.scope.character_id,
-        Device(args.vision_models).frames(arrivals=arrivals),
+        Device(
+            args.vision_models, detector=detector, on_objects=runtime.observe_objects
+        ).frames(arrivals=arrivals),
     )
     print(
         "Camera ON · recognition ON for opted-in arrivals · /camera-off to stop"

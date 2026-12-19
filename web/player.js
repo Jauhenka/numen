@@ -165,19 +165,19 @@ function simple(p, t) {
     path("M.04 .42 L.38 .72 L.69 .38 L.81 -.44 L.27 -.83 L.13 -.43 L.2 -.35", null, "#977953");
     ctx.translate(0.405, -0.08);
     ctx.save();
-    ctx.scale(1, Math.max(0.02, (1 - p.blink) * (1 + 0.52 * p.surprise)));
+    ctx.scale(1, Math.max(0.02, (1 - p.blink) * (1 + 0.52 * (p.surprise + p.fear) - 0.35 * p.anger)));
     path("M-.28 0 Q-.06 -.27 .286 -.067 Q.004 .225 -.28 0", teal);
     ctx.beginPath();
     ctx.ellipse(sign * p.x * 0.103, p.y * 0.04 - 0.02, 0.067, 0.11, 0, 0, 7);
     ctx.fillStyle = "#0b1d2c";
     ctx.fill();
     ctx.restore();
-    ctx.translate(0, -0.27 - 0.15 * p.surprise - 0.105 * p.curious * sign);
-    ctx.rotate(0.15 + p.sad * 0.5 - p.joy * 0.2);
+    ctx.translate(0, -0.27 - 0.15 * (p.surprise + p.fear) - 0.08 * p.anger - 0.105 * p.curious * sign);
+    ctx.rotate(0.15 + (p.sad + p.fear) * 0.5 - p.anger * 0.7 - p.joy * 0.2);
     path("M-.25 .03 Q.03 -.1 .29 0", null, gold, 0.045);
     ctx.restore();
   }
-  const corner = 0.61 - 0.11 * p.joy + 0.09 * p.sad;
+  const corner = 0.61 - 0.11 * p.joy + 0.09 * (p.sad + p.anger + p.fear);
   path(
     "M-.27 " +
       corner +
@@ -237,6 +237,8 @@ function updatePose(state, blend) {
   for (const [name, expr] of Object.entries({
     joy: "joy",
     sad: "sadness",
+    fear: "fear",
+    anger: "anger",
     surprise: "surprise",
     curious: "curiosity",
     listen: "listening",

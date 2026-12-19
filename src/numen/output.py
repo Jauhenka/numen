@@ -146,6 +146,10 @@ class OutputCoordinator:
         return tuple(self._receipts)
 
     @property
+    def speech_pending(self):
+        return bool(self._pending) or any(a.type == "speech.segment" for a in self._queue)
+
+    @property
     def free(self) -> int:
         return self.capacity - len(self._queue)
 

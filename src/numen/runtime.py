@@ -31,6 +31,7 @@ from .graph import GraphDeps, build_graph
 from .identity import ArrivalMatcher
 from .introductions import Introductions
 from .memory import MemoryRecord, MemoryRepository, MemoryScope
+from .objects import Detection, ObjectFocus
 from .output import OutputCoordinator, ReplyStream
 from .policy import Audience, Policy
 from .providers.llm import LLMProvider
@@ -188,12 +189,17 @@ class Runtime:
         self.pending_reflection: ReflectionProposal | None = None
         self._worker: asyncio.Task | None = None
         self.camera_status = "off"
+        self.objects = ObjectFocus(self._behavior.object_reactions)
+        self._object_turn = None
         self._arrivals: ArrivalMatcher | None = None
+        self._quest_stage = None
         self._named_greeting: tuple[str, tuple[str, str]] | None = None
         self._camera_reader: asyncio.Task | None = None
         self._camera_done = asyncio.Event()
 
     def _acknowledge(self, ack):
+        if self._arrivals:
+            self._arrivals.acknowledge_stage(ack, self.scope.character_id, self.clock())
         if isinstance(self._arrivals, Introductions):
             self._arrivals.delivered(ack, self.clock(), self.scope.character_id)
         (self._writer.generating or self.memory).acknowledge(self.scope, ack)
@@ -216,8 +222,25 @@ class Runtime:
             self._camera_reader.cancel()
             await self._camera_done.wait()
 
+    def observe_objects(self, detections: list[Detection]):
+        if self.camera_status == "active":
+            self.objects.observe(detections, self.clock())
+            self._focus_object()
+
+    def _focus_object(self):
+        self.objects.expire(self.clock())
+        if screen := self.output.presentation:
+            free = not (self.state.paused or self.state.speaking or self._scene.onset)
+            screen.focus_object(self.objects.gaze if free else None)
+
     async def check_arrival(self):
         """Withdraw a named greeting if its visit, consent or camera is gone."""
+        self._focus_object()
+        if self._object_turn:
+            turn, label = self._object_turn
+            if not self.objects.gaze or self.objects.target.label != label:
+                self._object_turn = None
+                await self.output.cancel(turn)
         if isinstance(self._arrivals, Introductions):
             self._arrivals.expire()
         if not self._named_greeting:
@@ -277,7 +300,7 @@ class Runtime:
                 await asyncio.sleep(0.1)
                 await self.check_arrival()
 
-        guard = asyncio.create_task(monitor()) if arrivals else None
+        guard = asyncio.create_task(monitor()) if arrivals or self.objects.rules else None
         self._camera_reader = asyncio.create_task(read())
         try:
             await self._camera_reader
@@ -292,10 +315,11 @@ class Runtime:
             if guard:
                 guard.cancel()
                 await asyncio.gather(guard, return_exceptions=True)
+            self.objects.clear()
             if arrivals:
                 arrivals.close()
                 self._arrivals = None
-                await self.check_arrival()
+            await self.check_arrival()
             try:
                 for key in tracks:
                     await self.handle(
@@ -386,6 +410,7 @@ class Runtime:
             state = self._scene.live or self.state
             if (
                 not state.tracks
+                and not self.objects.pending(self.clock())
                 and state.expression == "idle"
                 and state.baseline == state.affect == state.mood
             ):
@@ -480,7 +505,8 @@ class Runtime:
     ) -> TurnResult:
         self._scene.check_display_audience(audience)
         turn_id = None
-        live = self._arrivals if isinstance(self._arrivals, Introductions) else None
+        live = self._arrivals
+        introductions = isinstance(live, Introductions)
         input_line = isinstance(event.payload, TextInput) and event.payload.addressed
         solo = self._solo_visit() if live and input_line and audience == Audience() else None
         if event.type == "speech.final":
@@ -497,6 +523,7 @@ class Runtime:
         introduction = None
         if (
             solo
+            and introductions
             and not solo[1]
             and not self.state.paused
             and "speak" in self._behavior.affordances
@@ -570,7 +597,7 @@ class Runtime:
                 reply = ReplyStream(self._voice_id, publish, self.clock, self._scene.workers)
                 self.timings = reply.timings
                 visit = self._solo_visit() if event.type == "tick" else None
-                if visit and not visit[1] and live:
+                if visit and not visit[1] and introductions:
                     introduction = live.question(self._language)
                 dialogue = ()
                 token = None
@@ -581,7 +608,8 @@ class Runtime:
                     and self._solo_visit() == solo
                     and not self.state.paused
                 ):
-                    token = live.token()
+                    visit = solo
+                    token = live.token() if introductions else None
                     if token:
                         dialogue = tuple(
                             live.store.dialogue(
@@ -591,7 +619,28 @@ class Runtime:
                                 query=event.payload.text,
                             )
                         )
-                        visit = solo
+                encounter = (
+                    live.encounter(self.scope.character_id, self.clock())
+                    if visit and visit[1]
+                    else None
+                )
+                reaction = None
+                # Leave a new arrival time to receive a personal greeting first.
+                waiting = (
+                    self.state.tracks
+                    and not self.state.greeted
+                    and (
+                        self.state.occupied_since is None
+                        or self.clock() - self.state.occupied_since < self.state.stable_s + 2
+                    )
+                )
+                if (
+                    event.type == "tick"
+                    and not self.output.speech_pending
+                    and not self._scene.onset
+                    and not waiting
+                ):
+                    reaction = self.objects.pending(self.clock())
                 context = TurnContext(
                     event,
                     audience,
@@ -602,9 +651,11 @@ class Runtime:
                     listeners=listeners,
                     arrival_name=visit[1] if visit else None,
                     introduction=introduction,
-                    awaiting_match=live is not None and visit is None,
+                    reaction=reaction,
+                    encounter=encounter,
+                    awaiting_match=introductions and visit is None,
                     dialogue=dialogue,
-                    buffered=bool(token),
+                    buffered=bool(token or encounter),
                 )
                 if version != (self._scene.version, self._scene.interrupt):
                     context.preempted = True
@@ -624,6 +675,11 @@ class Runtime:
                     self._scene.active = None
                 updated = context.character
                 current = version == (self._scene.version, self._scene.interrupt)
+                if context.reacting and reaction != self.objects.pending(self.clock()):
+                    current = False
+                if encounter and not context.reacting and self._solo_visit() != visit:
+                    current = False
+                    await self.output.cancel(turn_id)
                 if token:
                     if not current or self._solo_visit() != solo or live.token() != token:
                         current = False
@@ -693,6 +749,7 @@ class Runtime:
 
             self.state = self._scene.live = updated
             if current and self.output.presentation:
+                self._focus_object()
                 self.output.presentation.update_state(updated)
             # Another onset can arrive while the graph is running.
             if (
@@ -702,7 +759,17 @@ class Runtime:
             ):
                 self._scene.onset = None
             self._scene.privacy_version = self._privacy_version
-            if current and (context.proactive or token) and context.valid and visit:
+            if current and context.reacting and context.valid:
+                self.objects.mark(reaction, self.clock())
+                self._object_turn = (turn_id, reaction.label)
+                self._scene.queued_greeting = turn_id
+            elif (
+                current
+                and (context.proactive or token or encounter)
+                and context.valid
+                and visit
+            ):
+                self._quest_stage = context.quest_stage
                 self._named_greeting = (turn_id, visit)
             for action in cues:
                 await self.output.submit(action)
@@ -803,12 +870,14 @@ class Runtime:
             if action is None:
                 return
             if (
-                isinstance(self._arrivals, Introductions)
+                self._arrivals
                 and self._named_greeting
                 and action.turn_id == self._named_greeting[0]
                 and action.type == "speech.segment"
             ):
-                self._arrivals.sending(
-                    action, self._named_greeting[1], self.output.cancellation(action)
-                )
+                revoked = self.output.cancellation(action)
+                if self._quest_stage:
+                    self._arrivals.expect_stage(action, self._quest_stage, revoked)
+                if isinstance(self._arrivals, Introductions):
+                    self._arrivals.sending(action, self._named_greeting[1], revoked)
             yield action

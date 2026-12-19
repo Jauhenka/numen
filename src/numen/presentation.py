@@ -64,10 +64,20 @@ class Presentation:
         self.clients: dict[asyncio.Queue, int] = {}
         self.speech_seq = 0
         self.lines: list[tuple[int, str]] = []
+        self._human_gaze = self.frame.gaze
+        self._object_gaze = None
         self.update_state(state)
         runtime.output.presentation = self
 
+    def focus_object(self, gaze: LookAt | None):
+        if self._object_gaze != gaze:
+            self._object_gaze = gaze
+            self._publish(gaze=self._human_gaze)
+
     def _publish(self, kind="state", **updates):
+        if "gaze" in updates:
+            self._human_gaze = updates["gaze"]
+            updates["gaze"] = self._object_gaze or self._human_gaze
         old = self.frame
         now = self.clock()
         if updates.get("status", old.status) != "speaking":

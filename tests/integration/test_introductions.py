@@ -351,7 +351,7 @@ async def test_stopped_invitation_cannot_arm_a_late_name(tmp_path):
 async def test_expiry_while_running_purges_consumed_dialogue(tmp_path):
     async with encounter(tmp_path / "game.sqlite") as scene:
         await scene.intro()
-        scene.game.memory.clock = lambda: NOW + timedelta(hours=3)
+        scene.game.memory.clock = lambda: NOW + timedelta(days=365)
         await scene.game.check_arrival()
         assert scene.live.visit(scene.now) is None
         assert scene.live.store.db.execute(
@@ -388,3 +388,175 @@ async def test_first_tick_before_second_vote_waits_for_a_stable_visitor(tmp_path
         scene.look()
         (question,) = await scene.turn("tick")
         assert "имя" in question.payload.text and not scene.llm.requests
+
+
+def prepare(path, relation="love", photos=("a", "b"), confirmed=True, player="p1"):
+    from numen.cast import CastProfile, import_photos
+
+    profile = CastProfile(
+        name="Луна Севера",
+        relation=relation,
+        background="Хранительница маяка",
+        quest={
+            "question": "Что бежит без ног?",
+            "answers": ["река", "вода"],
+            "reward": "Клад под дубом.",
+        },
+    )
+
+    def extract(photo):
+        assert confirmed
+        return probe(0, values=(0.0, 1.0) if photo == "other" else (1.0, 0.0))
+
+    with MemoryRepository(path, clock=lambda: NOW) as repo:
+        import_photos(
+            IdentityStore(repo), "winter", player, profile, photos, extract, confirmed=confirmed
+        )
+
+
+async def test_one_year_default(tmp_path):
+    async with encounter(tmp_path / "game.sqlite") as scene:
+        assert "один год" in scene.live.question("ru") and "one year" in scene.live.question(
+            "en"
+        )
+        await scene.intro()
+        scene.game.memory.clock = lambda: NOW + timedelta(days=364)
+        assert scene.live.permitted()
+        with pytest.raises(ValueError):
+            Introductions(scene.live.store, "winter", confirmed=True, minutes=525601)
+
+
+@pytest.mark.parametrize(
+    "photos,confirmed",
+    [(("a",), False), ((), True), (("a", "other"), True), (("a",) * 9, True)],
+)
+def test_bad_import_is_atomic(tmp_path, photos, confirmed):
+    path = tmp_path / "game.sqlite"
+    with pytest.raises(ValueError):
+        prepare(path, photos=photos, confirmed=confirmed)
+    with MemoryRepository(path, clock=lambda: NOW) as repo:
+        assert not IdentityStore(repo).has_consent("winter", "p1")
+
+
+@pytest.mark.parametrize(
+    "relation,emotion",
+    [("love", "joy"), ("fear", "fear"), ("hate", "anger"), ("neutral", "curiosity")],
+)
+async def test_cast_arrival_and_public_context(tmp_path, relation, emotion):
+    path = tmp_path / "game.sqlite"
+    prepare(path, relation)
+    with pytest.raises(ValueError):
+        prepare(path, player="second")
+    async with encounter(path) as scene:
+        (line,) = await scene.turn("tick")
+        assert "Луна Севера" in line.payload.text and "без ног" in line.payload.text
+        assert line.payload.emotion == emotion and not scene.llm.requests
+        await scene.ack(line)
+        (reply,) = await scene.turn("text.input", text="Кто я?")
+        prompt = str(scene.llm.requests[-1].messages)
+        assert (
+            "маяка" in prompt
+            and relation in prompt
+            and "река" not in prompt
+            and "дубом" not in prompt
+        )
+        await scene.ack(reply)
+        assert not scene.live.token()
+        assert "маяка" not in str(scene.game.memory.export("winter"))
+        assert scene.game.state.last_known_speaker is None
+
+
+async def test_riddle_delivery_and_restart(tmp_path):
+    path = tmp_path / "game.sqlite"
+    prepare(path)
+    async with encounter(path) as scene:
+        (line,) = await scene.turn("tick")
+        await scene.ack(line, False)
+        (reply,) = await scene.turn("text.input", text="река")
+        assert "дубом" not in reply.payload.text
+        await scene.ack(reply)
+        (offer,) = await scene.turn("text.input", text="Загадка!")
+        assert "без ног" in offer.payload.text
+        await scene.ack(offer)
+    async with encounter(path) as scene:
+        (wrong,) = await scene.turn("text.input", text="Ответ: конь")
+        assert "дубом" not in wrong.payload.text
+        await scene.ack(wrong)
+        await scene.turn("speech.started")
+        (reward,) = await scene.turn("speech.final", text="Ответ — ВОДА!")
+        assert "дубом" in reward.payload.text and not scene.llm.requests
+        await scene.ack(reward, False)
+        (retry,) = await scene.turn("text.input", text="Река.")
+        await scene.ack(retry)
+        assert "дубом" in retry.payload.text
+    async with encounter(path) as scene:
+        (done,) = await scene.turn("text.input", text="загадка")
+        assert "разгадана" in done.payload.text and "без ног" not in done.payload.text
+        await scene.ack(done)
+        scene.live.reset()
+        (other,) = await scene.turn("text.input", text="река")
+        assert "дубом" not in other.payload.text and "маяка" not in str(scene.llm.requests)
+
+
+@pytest.mark.parametrize("end", ["revoke", "end", "expire", "reset"])
+def test_cast_erased_with_permission(tmp_path, end):
+    path = tmp_path / "game.sqlite"
+    prepare(path)
+    with MemoryRepository(path, clock=lambda: NOW) as repo:
+        store = IdentityStore(repo)
+        token = store.enrollment_token("winter", "p1")
+        assert store.cast("winter", "oracle", token)
+        assert not store.cast("winter", "radio", token)
+        if end == "expire":
+            repo.clock = lambda: NOW + timedelta(days=365)
+            store.purge_expired()
+        elif end == "end":
+            store.end_session("winter")
+        elif end == "reset":
+            repo.reset("winter")
+        else:
+            store.revoke("winter", "p1")
+        assert not store.db.execute("SELECT * FROM identity.cast_profiles").fetchall()
+
+
+async def test_prepared_quest_revoked_between_answer_and_playback(tmp_path):
+    path = tmp_path / "game.sqlite"
+    prepare(path)
+    async with encounter(path) as scene:
+        (offer,) = await scene.turn("tick")
+        await scene.ack(offer)
+        await scene.game.handle(scene.event("text.input", text="река"))
+        scene.live.store.revoke("winter", "p1")
+        assert not [a async for a in scene.game.actions() if a.type == "speech.segment"]
+
+
+async def test_photo_profiles_cannot_cross_during_voice_input(tmp_path):
+    from numen.cast import CastProfile, import_photos
+
+    path = tmp_path / "game.sqlite"
+    prepare(path)
+    with MemoryRepository(path, clock=lambda: NOW) as repo:
+        store = IdentityStore(repo)
+        other = CastProfile(name="Солнце", background="Хранитель сада")
+        with pytest.raises(ValueError, match="duplicate face"):
+            import_photos(
+                store, "winter", "p2", other, ["other"], lambda _: probe(0), confirmed=True
+            )
+        import_photos(
+            store,
+            "winter",
+            "p2",
+            other,
+            ["other"],
+            lambda _: probe(0, values=(0.0, 1.0)),
+            confirmed=True,
+        )
+    async with encounter(path) as scene:
+        (offer,) = await scene.turn("tick")
+        await scene.ack(offer)
+        await scene.turn("speech.started")
+        for _ in range(3):
+            scene.look("b", (0.0, 1.0))
+        (line,) = await scene.turn("speech.final", text="Река.")
+        assert "дубом" not in line.payload.text
+        assert "маяка" not in str(scene.llm.requests) and "сада" not in str(scene.llm.requests)

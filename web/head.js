@@ -121,12 +121,12 @@ export async function create(canvas) {
           0.026 * Math.sin(t * 0.97) +
           0.07 * p.sad +
           0.085 * p.think -
-          0.06 * p.surprise,
+          0.06 * p.surprise - 0.14 * p.fear + 0.13 * p.anger,
         0.27 * p.x + 0.034 * Math.sin(t * 0.75),
         -0.094 * p.curious + 0.07 * p.listen + 0.018 * Math.sin(t * 1.9),
         "YXZ",
       );
-      const blink = Math.max(p.blink, 0.23 * p.joy + 0.21 * p.sad + 0.16 * p.think);
+      const blink = Math.max(p.blink, 0.23 * p.joy + 0.21 * p.sad + 0.16 * p.think + 0.32 * p.anger);
       for (const [i, eye] of eyes.entries()) {
         const dx = p.x * 0.092 + 0.007 * Math.sin(t * 2);
         eye.position.x = (i ? 1 : -1) * 0.366 + dx;
@@ -138,14 +138,14 @@ export async function create(canvas) {
       const values = {
         jawOpen: p.mouth,
         smile: 0.78 * p.joy,
-        frown: p.sad,
+        frown: p.sad + p.anger + 0.6 * p.fear,
         blink,
-        wide: p.surprise * (1 - blink),
-        grief: p.sad,
+        wide: (p.surprise + p.fear) * (1 - blink),
+        grief: p.sad + 0.75 * p.fear - 0.85 * p.anger,
       };
       for (const obj of keys) {
         values.browUp =
-          p.surprise + 0.44 * p.listen + (obj.name === "BrowL" ? 1 : 0.13) * p.curious;
+          p.surprise + 0.7 * p.fear - 0.4 * p.anger + 0.44 * p.listen + (obj.name === "BrowL" ? 1 : 0.13) * p.curious;
         for (const [name, idx] of Object.entries(obj.morphTargetDictionary)) {
           obj.morphTargetInfluences[idx] = values[name] || 0;
         }

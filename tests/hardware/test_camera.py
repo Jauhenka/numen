@@ -57,3 +57,74 @@ async def test_sole_participant_in_memory():
             probe = await anext(source)
             result = matcher.compare("demo", probe, [("p", "temp", [first.values])])
         assert result.player_id == "p"
+
+
+@pytest.mark.skipif(
+    not os.getenv("NUMEN_CAT_IMAGE"), reason="local NanoDet model and cat fixture"
+)
+def test_local_cat():
+    import cv2
+
+    from numen.providers.objects import NanoDet
+
+    model = NanoDet(ROOT)
+    detections = model.detect(cv2.imread(os.environ["NUMEN_CAT_IMAGE"]))
+    print(detections)
+    assert any(d.label == "cat" and d.confidence >= 0.45 for d in detections)
+
+
+@pytest.mark.skipif(os.getenv("NUMEN_TEST_VISION") != "1", reason="local OpenCV Zoo models")
+def test_photo_reader_rejects_blank(tmp_path):
+    import cv2
+    import numpy as np
+
+    from numen.providers.vision import OpenCV, read_photo
+
+    path = tmp_path / "blank.png"
+    assert cv2.imwrite(str(path), np.zeros((320, 320, 3), np.uint8))
+    with pytest.raises(ValueError, match="exactly one"):
+        read_photo(OpenCV(ROOT, matching=True), path)
+
+
+@pytest.mark.skipif(
+    not os.getenv("NUMEN_CAT_IMAGE"), reason="local NanoDet model and cat fixture"
+)
+async def test_cat_frame_drives_oracle_without_camera(monkeypatch):
+    from types import SimpleNamespace
+
+    import cv2
+
+    from numen.config import load_character
+    from numen.presentation import Presentation
+    from numen.providers.llm import FakeLLM
+    from numen.providers.objects import NanoDet
+    from numen.providers.vision import Camera, Device
+    from numen.runtime import Runtime
+
+    frame = cv2.imread(os.environ["NUMEN_CAT_IMAGE"])
+    capture = SimpleNamespace(
+        isOpened=lambda: True, read=lambda: (True, frame), release=lambda: None
+    )
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: capture)
+    pack = load_character(Path(__file__).resolve().parents[2] / "characters/oracle")
+    game = Runtime(pack, FakeLLM([]), session_id="fixture")
+    screen = Presentation(game)
+    device = Device(ROOT, detector=NanoDet(ROOT), on_objects=game.observe_objects)
+    stop = asyncio.Event()
+    watch = asyncio.create_task(game.watch_camera(Camera("fixture", "oracle", device.frames())))
+    timer = asyncio.create_task(game.run_timer(stop, interval_s=0.2))
+    try:
+        async with asyncio.timeout(8):
+            while True:
+                await game.output.ready.wait()
+                async for action in game.actions():
+                    if action.type == "speech.segment":
+                        assert screen.frame.gaze.active and not game.state.tracks
+                        assert (
+                            action.payload.emotion == "joy" and "Кошка" in action.payload.text
+                        )
+                        return
+    finally:
+        stop.set()
+        await game.disable_camera()
+        await asyncio.gather(timer, watch)

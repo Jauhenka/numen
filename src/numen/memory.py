@@ -440,6 +440,14 @@ class MemoryRepository:
                 AFTER DELETE ON enrollments BEGIN
                 DELETE FROM dialogue WHERE session=old.session AND token=old.token;
                 END""")
+            self._db.execute("""CREATE TABLE IF NOT EXISTS identity.cast_profiles(
+                session TEXT, character TEXT, token TEXT, profile TEXT NOT NULL, stage INTEGER NOT NULL,
+                PRIMARY KEY(session, character, token)
+            )""")
+            self._db.execute("""CREATE TRIGGER IF NOT EXISTS identity.erase_cast
+                AFTER DELETE ON enrollments BEGIN
+                DELETE FROM cast_profiles WHERE session=old.session AND token=old.token;
+                END""")
             self._attached = True
         return self._db
 

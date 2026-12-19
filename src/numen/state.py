@@ -6,6 +6,7 @@ from typing import Literal, TypedDict
 
 from pydantic import Field
 
+from .cast import Encounter
 from .contracts import (
     Arrival,
     Control,
@@ -20,6 +21,7 @@ from .contracts import (
     TextInput,
     TrackRef,
 )
+from .objects import Reaction
 from .output import ReplyStream
 from .policy import Audience
 
@@ -298,6 +300,10 @@ class TurnContext:
     reply: ReplyStream
     recent: tuple[str, ...] = ()
     arrival_name: str | None = None
+    reaction: Reaction | None = None
+    reacting: bool = False
+    encounter: Encounter | None = None
+    quest_stage: int | None = None
     introduction: str | None = None
     awaiting_match: bool = False
     dialogue: tuple[tuple[str, str], ...] = ()

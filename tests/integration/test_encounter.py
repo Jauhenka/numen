@@ -500,3 +500,107 @@ async def test_identity_writes_reject_busy_cognitive_writer(tmp_path):
         assert ids.enrollment_token("game", "alice") == token
         ids.end_session("game")
         assert not ids.has_consent("game", "alice")
+
+
+async def test_object_focus_speech_and_loss_without_human_tracks():
+    from numen.objects import Detection
+    from numen.presentation import Presentation
+
+    now = 0.0
+    provider = llm()
+    game = Runtime(PACK, provider, session_id="game", clock=lambda: now)
+    screen = Presentation(game)
+    started = asyncio.Event()
+
+    async def frames():
+        started.set()
+        await asyncio.Event().wait()
+        yield []
+
+    watch = asyncio.create_task(game.watch_camera(Camera("game", "oracle", frames())))
+    await asyncio.wait_for(started.wait(), 1)
+
+    def spot(label="cat", x=0.5, confidence=0.9):
+        return Detection(label=label, x=x, y=0.2, confidence=confidence)
+
+    try:
+        game.observe_objects([spot(confidence=0.1)])
+        now = 0.4
+        game.observe_objects([spot()])
+        assert not screen.frame.gaze.active
+        now = 0.8
+        game.observe_objects([spot()])
+        assert screen.frame.gaze.x == 0.5 and screen.frame.gaze.active
+        now = 1.2
+        game.observe_objects([spot(x=0.7)])
+        assert 0.5 < screen.frame.gaze.x <= 0.7
+        await game.handle(event("tick", "first"))
+        (cat,) = [a async for a in game.actions() if a.type == "speech.segment"]
+        assert "кош" in cat.payload.text.lower() and not provider.requests
+        assert not game.state.tracks and not game.state.greeted
+        from numen.contracts import DeliveryAck
+
+        await game.output.ack(
+            DeliveryAck(
+                action_id=cat.action_id, turn_id=cat.turn_id, status="segment.completed"
+            )
+        )
+        await game.handle(event("tick", "second"))
+        assert not [a async for a in game.actions() if a.type == "speech.segment"]
+        now = 3.0
+        await game.check_arrival()
+        assert not screen.frame.gaze.active
+        for instant in [3.3, 3.6]:
+            now = instant
+            game.observe_objects([spot()])
+        await game.handle(event("tick", "third"))
+        assert not [a async for a in game.actions() if a.type == "speech.segment"]
+        await game.handle(event("speech.started", "onset"))
+        for instant in [12.0, 12.4]:
+            now = instant
+            game.observe_objects([spot(), spot("knife", -0.7)])
+        await game.handle(event("tick", "quiet"))
+        assert not screen.frame.gaze.active
+        assert not [a async for a in game.actions() if a.type == "speech.segment"]
+        await game.handle(event("speech.ended", "gone"))
+        await game.handle(event("tick", "fear"))
+        (knife,) = [a async for a in game.actions() if a.type == "speech.segment"]
+        assert knife.payload.emotion == "fear" and screen.frame.gaze.x < 0
+        await game.disable_camera()
+        assert not screen.frame.gaze.active
+        assert game.output.cancellation(knife).is_set()
+    finally:
+        await game.disable_camera()
+        await watch
+
+
+async def test_optional_detector_shares_capture_and_failure_keeps_faces(monkeypatch):
+    import sys
+    from contextlib import aclosing
+    from types import SimpleNamespace
+
+    from numen.providers import vision
+
+    seen = []
+    frame = SimpleNamespace(shape=(320, 320, 3))
+    face = Face(x=0, y=0, confidence=0.95)
+
+    class Detector:
+        def detect(self, image):
+            assert image is frame
+            raise ValueError("bad inference")
+
+    capture = SimpleNamespace(
+        isOpened=lambda: True, read=lambda: (True, frame), release=lambda: seen.append("closed")
+    )
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace(VideoCapture=lambda index: capture))
+    monkeypatch.setattr(
+        vision,
+        "OpenCV",
+        lambda *args, **kw: SimpleNamespace(detect=lambda image: [(face, None)]),
+    )
+    device = vision.Device(None, detector=Detector(), on_objects=seen.append)
+    async with asyncio.timeout(3), aclosing(device.frames()) as frames:
+        for _ in range(3):
+            assert await anext(frames) == [face]
+    assert seen == [[], "closed"]

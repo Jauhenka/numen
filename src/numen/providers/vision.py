@@ -3,12 +3,15 @@
 import math
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import aclosing
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from pydantic import Field
 
 from numen.contracts import Event, Record
+
+if TYPE_CHECKING:
+    from .objects import ObjectDetector
 
 
 class VisionProvider(Protocol):
@@ -101,20 +104,22 @@ class SampleGate:
         return True
 
 
+def checked_model(folder, name, sha):
+    import hashlib
+
+    path = folder / name
+    with path.open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != sha:
+            raise ValueError("vision checksum mismatch")
+    return str(path)
+
+
 class OpenCV:
     """Trusted operator model directory. Lazy native imports, pinned CPU models."""
 
     def __init__(self, folder, *, matching=False):
-        import hashlib
-
-        def checked(name, sha):
-            path = folder / name
-            with path.open("rb") as f:
-                if hashlib.file_digest(f, "sha256").hexdigest() != sha:
-                    raise ValueError("vision checksum mismatch")
-            return str(path)
-
-        detection = checked(
+        detection = checked_model(
+            folder,
             "face_detection_yunet_2023mar.onnx",
             "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
         )
@@ -123,7 +128,8 @@ class OpenCV:
         self.detector = cv2.FaceDetectorYN.create(detection, "", (320, 320), 0.8)
         self.encoder = None
         if matching:
-            path = checked(
+            path = checked_model(
+                folder,
                 "face_recognition_sface_2021dec.onnx",
                 "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
             )
@@ -158,10 +164,60 @@ class OpenCV:
         return tuple(self.encoder.feature(crop).flatten().tolist())
 
 
+def check_crop(image, row):
+    x, y, w, h = row[:4]
+    if min(w, h) < 90 or min(x, y) < 0 or x + w > image.shape[1] or y + h > image.shape[0]:
+        raise ValueError("Use a larger, fully visible face.")
+
+
+def photo_sample(model, image):
+    from numen.identity import Embedding
+
+    found = model.detect(image)
+    if len(found) != 1 or found[0][0].confidence < 0.9:
+        raise ValueError("Each photo needs exactly one clearly visible face.")
+    _, row = found[0]
+    check_crop(image, row)
+    return Embedding(track_id="photo", at_s=0, values=model.embed(image, row))
+
+
+def read_photo(model, path):
+    import cv2
+    import numpy as np
+
+    with path.open("rb") as f:
+        data = f.read(16 * 1024 * 1024 + 1)
+    if len(data) > 16 * 1024 * 1024 or not data.startswith(
+        (bytes.fromhex("ffd8ff"), bytes.fromhex("89504e470d0a1a0a"))
+    ):
+        raise ValueError("Select JPEG or PNG files up to 16 MiB each.")
+    try:
+        image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError("Unreadable photo.")
+        h, w = image.shape[:2]
+        scale = min(1, 1280 / max(h, w))
+        if scale < 1:
+            image = cv2.resize(image, (round(w * scale), round(h * scale)))
+        return photo_sample(model, image)
+    except cv2.error:
+        raise ValueError("Cannot process this image.") from None
+
+
 class Device:
     """A single owner thread with a latest-only geometry slot and bounded lifetime."""
 
-    def __init__(self, folder, *, index=0, clock=None):
+    def __init__(
+        self,
+        folder,
+        *,
+        index=0,
+        clock=None,
+        detector: "ObjectDetector | None" = None,
+        on_objects=None,
+    ):
+        self.detector = detector
+        self.on_objects = on_objects
         self.folder = folder
         self.index = index
         self.clock = clock
@@ -189,6 +245,7 @@ class Device:
         loop = asyncio.get_running_loop()
         clock = self.clock or monotonic
         latest = deque(maxlen=1)
+        objects = deque(maxlen=1)
         last = clock()
 
         async def permitted():
@@ -222,6 +279,8 @@ class Device:
                 capture = cv2.VideoCapture(self.index)
                 if not capture.isOpened():
                     return
+                detector = self.detector if authorize is None else None
+                next_detection = 0.0
                 gate = SampleGate()
                 track = str(uuid4())
                 while not stop.is_set():
@@ -239,14 +298,7 @@ class Device:
                             ready = gate.ready(faces, start)
                             if ready:
                                 _, row = found[0]
-                                x, y, w, h = row[:4]
-                                if (
-                                    min(w, h) < 90
-                                    or min(x, y) < 0
-                                    or x + w > image.shape[1]
-                                    or y + h > image.shape[0]
-                                ):
-                                    raise ValueError("unsuitable crop")
+                                check_crop(image, row)
                         except ValueError:
                             if arrivals is None:
                                 return
@@ -275,6 +327,19 @@ class Device:
                                         update_arrival(sample), loop
                                     ).result(1)
                                 del sample
+                    if detector and start >= next_detection:
+                        next_detection = start + 0.3
+                        try:
+                            objects.append((start, detector.detect(image)))
+                        except Exception:  # noqa: BLE001 - object failure must not stop face tracking
+                            import sys
+
+                            print(
+                                "Object detection stopped. Continuing face tracking.",
+                                file=sys.stderr,
+                            )
+                            detector = None
+                            objects.append((start, []))
                     if authorize is None:
                         latest.append(faces)
                         last = clock()
@@ -293,6 +358,10 @@ class Device:
         thread.start()
         try:
             while not done.is_set() and clock() - last < 5:
+                if objects and self.on_objects:
+                    at, detections = objects.popleft()
+                    if monotonic() - at < 1:
+                        self.on_objects(detections)
                 if latest:
                     yield latest.popleft()
                 else:

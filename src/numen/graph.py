@@ -81,7 +81,17 @@ def _messages(
     )
     context.buffered |= bool(context.recent or event.payload.remember)
     items = []
-    if context.dialogue and context.arrival_name:
+    if context.encounter:
+        cast = context.encounter.profile
+        items.append(
+            {
+                "kind": "public_character",
+                "name": cast.name,
+                "background": cast.background,
+                "your_feeling_toward_them": cast.relation,
+            }
+        )
+    elif context.dialogue and context.arrival_name:
         items.append({"kind": "public_game_name", "text": context.arrival_name})
     if memory is not None:
         for item in memory.retrieve(scope, query, audience, 8):
@@ -162,50 +172,54 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
                 current, context.event, context.now, introduction=bool(context.introduction)
             )
         )
-        return {"generate_reply": can_speak and (state["addressed"] or context.proactive)}
+        context.reacting = bool(
+            context.reaction
+            and current.proactive
+            and can_speak
+            and not context.preempted
+            and not context.proactive
+            and context.event.type == "tick"
+        )
+        return {
+            "generate_reply": can_speak
+            and (state["addressed"] or context.proactive or context.reacting)
+        }
 
     async def generate(state: TurnState, context: TurnContext) -> TurnState:
-        if context.introduction:
+        def authored(text, emotion="neutral"):
             context.buffered = context.valid = True
             context.reply.buffer = [
                 SpeechSegment(
-                    voice_id=definition.presentation.voice_id,
-                    text=context.introduction,
-                    emotion="curiosity" if context.proactive else "joy",
+                    voice_id=definition.presentation.voice_id, text=text, emotion=emotion
                 )
             ]
             return {}
+
+        if context.reacting:
+            return authored(context.reaction.text, context.reaction.emotion)
+        if context.encounter:
+            line = context.encounter.line(
+                definition.language, None if context.proactive else context.event.payload.text
+            )
+            if line:
+                text, emotion, context.quest_stage = line
+                return authored(text, emotion)
+        if context.introduction:
+            return authored(context.introduction, "curiosity" if context.proactive else "joy")
         if context.proactive and context.arrival_name:
-            # The public alias is approved for this line only. No model call,
-            # speaker attribution, lore retrieval or private memory access.
+            # This public greeting performs no private retrieval or speaker attribution.
             template = definition.persona.return_greeting or (
                 "С возвращением, {name}!"
                 if definition.language == "ru"
                 else "Welcome back, {name}!"
             )
-            context.buffered = context.valid = True
-            context.reply.buffer = [
-                SpeechSegment(
-                    voice_id=definition.presentation.voice_id,
-                    text=template.replace("{name}", context.arrival_name),
-                    emotion="joy",
-                )
-            ]
-            return {}
+            return authored(template.replace("{name}", context.arrival_name), "joy")
         if context.event.type == "speech.final" and Policy.needs_clarification(
             context.audience, context.listeners
         ):
-            # A fixed clarification needs neither retrieval nor a model call.
-            context.buffered = context.valid = True
-            context.reply.buffer = [
-                SpeechSegment(
-                    voice_id=definition.presentation.voice_id,
-                    text="Кто из вас говорит?"
-                    if definition.language == "ru"
-                    else "Who is speaking?",
-                )
-            ]
-            return {}
+            return authored(
+                "Кто из вас говорит?" if definition.language == "ru" else "Who is speaking?"
+            )
         request = LLMRequest(
             character_id=definition.id,
             run_id=state["character"]["run_id"],

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
+from .cast import YEAR_MINUTES, duration
 from .identity import ArrivalMatcher, ArrivalName, ConsentRecord
 
 _NAME = TypeAdapter(ArrivalName)
@@ -48,9 +49,9 @@ class Introductions(ArrivalMatcher):
 
     allow_empty = True
 
-    def __init__(self, *args, minutes=120, **kwargs):
-        if not 1 <= minutes <= 1440:
-            raise ValueError("choose 1–1440 minutes")
+    def __init__(self, *args, minutes=YEAR_MINUTES, **kwargs):
+        if not 1 <= minutes <= YEAR_MINUTES:
+            raise ValueError("choose 1–525600 minutes")
         super().__init__(*args, **kwargs)
         self.minutes = minutes
         self.version = self.store.repository.privacy_version(self.session)
@@ -127,11 +128,11 @@ class Introductions(ArrivalMatcher):
     def question(self, language):
         if language == "ru":
             return (
-                f"Как твоё имя? Назови его, и я запомню твоё лицо и наши слова на {self.minutes} минут, "
+                f"Как твоё имя? Назови его, и я запомню твоё лицо и наши слова на {duration(self.minutes, 'ru')}, "
                 "но не дольше игры. Можешь остаться без имени."
             )
         return (
-            f"What is your name? Tell me and I will remember your face and our words for {self.minutes} minutes, "
+            f"What is your name? Tell me and I will remember your face and our words for {duration(self.minutes)}, "
             "or until the game ends. You may stay anonymous."
         )
 

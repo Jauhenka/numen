@@ -7,6 +7,7 @@ import yaml
 from pydantic import Field, PrivateAttr, StrictBool, StringConstraints, field_validator
 
 from .contracts import Identifier, Intention, Record, SchemaVersion, SpeechText
+from .objects import Reaction
 from .policy import LORE_LABEL
 from .state import Affect
 
@@ -54,6 +55,14 @@ class Behavior(Record):
     proactive: StrictBool = False
     greeting_cooldown_seconds: float = Field(default=60, strict=True, ge=1, le=86400)
     arrival_delay_seconds: float = Field(default=2, strict=True, ge=0.1, le=60)
+    object_reactions: tuple[Reaction, ...] = ()
+
+    @field_validator("object_reactions")
+    @classmethod
+    def unique_reactions(cls, rules):
+        if len({rule.label for rule in rules}) != len(rules):
+            raise ValueError("duplicate object reaction")
+        return rules
 
 
 class Source(Record):

@@ -7,7 +7,7 @@ data="${NUMEN_GAME_DIR:-$HOME/Library/Application Support/Numen/Oracle}"
 db="$data/game.sqlite"
 scope=(--db "$db" --session mirror)
 mkdir -p "$data" || exit 1
-print 'Welcome back to the same game. Ctrl-C pauses play. End-Oracle-Game.command clears faces and dialogue.'
+print 'Welcome back to the same game. Ctrl-C pauses play. End-Oracle-Game.command clears faces, profiles, quests and dialogue.'
 print 'Loading local model. The microphone and camera will stay off until the organizer confirms.'
 llm="${NUMEN_LLM_HOME:-$HOME/Documents/Local LLM}"
 model="${NUMEN_GGUF:-$llm/Qwen4-35B-A3B-Heretic-Q6_K.gguf}"
@@ -37,6 +37,7 @@ for attempt in {1..120}; do
 done
 /usr/bin/curl --noproxy '*' -fs "$url/health" --max-time 2 >/dev/null || { print 'Timed out loading the model.'; exit 1; }
 args=(run --present head --open-screen --port 0 --character characters/oracle --profile local --model qwen4 --base-url "$url/v1")
+print 'Prepared characters can say «Загадка» to hear a riddle or «Ответ» followed by the answer.'
 print 'After the question, press Return, say «Меня зовут Луна» using your chosen game name, then press Return again.'
 print 'Keep facing the camera for two seconds. Press Return to talk and again to release. /camera-off stops the camera.'
-.venv/bin/numen "${args[@]}" "${scope[@]}" --input voice --voice-mode ptt --camera on --introductions
+.venv/bin/numen "${args[@]}" "${scope[@]}" --input voice --voice-mode ptt --camera on --introductions --objects

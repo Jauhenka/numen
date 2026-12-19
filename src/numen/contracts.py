@@ -122,7 +122,9 @@ class Event(Record):
         return data
 
 
-Expression = Literal["idle", "surprise", "listening", "thinking", "curiosity", "joy", "sadness"]
+Expression = Literal[
+    "idle", "surprise", "listening", "thinking", "curiosity", "joy", "sadness", "fear", "anger"
+]
 
 
 class ExpressionSet(Record):
@@ -136,10 +138,13 @@ class LookAt(Record):
     active: StrictBool
 
 
+Emotion = Literal["neutral", "surprise", "curiosity", "joy", "sadness", "fear", "anger"]
+
+
 class SpeechSegment(Record):
     text: SpeechText
     voice_id: Identifier
-    emotion: Literal["neutral", "surprise", "curiosity", "joy", "sadness"] = "neutral"
+    emotion: Emotion = "neutral"
 
 
 class SpeechCancel(Record):
