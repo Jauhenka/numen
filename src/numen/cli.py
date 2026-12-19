@@ -72,6 +72,22 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None
         await _terminal(runtime, audience, character.display_name, args)
 
 
+async def _typed_voice_turn(runtime, text):
+    """Let the voice playback loop deliver a correction from the operator."""
+    try:
+        await runtime.handle(
+            Event(
+                event_id=str(uuid4()),
+                session_id=runtime.scope.session_id,
+                character_id=runtime.scope.character_id,
+                type="text.input",
+                payload={"text": text},
+            )
+        )
+    except (ValueError, RuntimeError, BufferError):
+        print("Не удалось передать реплику. Повторите её.", file=sys.stderr)
+
+
 async def _voice(runtime: Runtime, character: CharacterDefinition, args: argparse.Namespace):
     from .providers.audio import Microphone, Piper, ReferenceEcho, Speaker, WebRTCVAD, Whisper
     from .voice import VoiceSession
@@ -101,9 +117,11 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
                 file=sys.stderr,
             )
             return
+        typed = None
         if args.voice_mode == "ptt" or (args.camera == "on" and sys.stdin.isatty()):
 
             def toggle():
+                nonlocal typed
                 line = sys.stdin.readline()
                 if args.camera == "on" and line.strip() == "/camera-off":
                     asyncio.create_task(runtime.disable_camera())
@@ -113,6 +131,13 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
                     mic.pressed = False
                     return
                 if args.voice_mode != "ptt":
+                    if line.strip() and runtime.riddles:
+                        if typed and not typed.done():
+                            print("Дождитесь ответа зеркала.", file=sys.stderr)
+                        else:
+                            typed = asyncio.create_task(
+                                _typed_voice_turn(runtime, line.strip())
+                            )
                     return
                 mic.pressed = not mic.pressed
                 print("Listening" if mic.pressed else "Released", file=sys.stderr)
@@ -138,6 +163,9 @@ async def _voice(runtime: Runtime, character: CharacterDefinition, args: argpars
             try:
                 await voice.listen(mic)
             finally:
+                if typed:
+                    typed.cancel()
+                    await asyncio.gather(typed, return_exceptions=True)
                 print(json.dumps(asdict(voice.health)), file=sys.stderr)
                 if args.timings:
                     print(json.dumps(asdict(runtime.timings)), file=sys.stderr)

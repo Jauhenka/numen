@@ -2,6 +2,24 @@
 
 Numen runs fictional characters for live-action role-playing games. The text and voice runtime lets you type or speak to an oracle or a lighthouse radio operator. A real LangGraph turn chooses whether to answer. The mock provider cycles through the pack's Russian lines regardless of the question.
 
+## Зеркало на стене
+
+[Посмотреть и послушать зеркало](docs/mirror-demo.mp4) · [Сценарий и загадки](characters/mirror/pack.yaml)
+
+На подготовленном Mac откройте [Numen-Mirror.command](scripts/Numen-Mirror.command) и нажмите Enter. После загрузки локальной Qwen откроется окно с маской. Разрешите доступ к микрофону и камере для игры. Нажмите **F** для полного экрана, **C** для субтитров. В терминале команда `/camera-off` отключает камеру, **Ctrl-C** завершает игру.
+
+Гости могут стоять рядом. Говорите по очереди, дожидаясь конца реплики зеркала. Первый гость называет себя Евгеном или Евгением, второй — Леонидом, Лёней, Лёником или Рудольфом. Начинать может любой. Ответ относится к последней заданной загадке. Произнесите «Повтори загадку» или снова представьтесь, чтобы вернуться к своему вопросу. Если зеркало ослышалось, введите реплику в терминале и нажмите Enter. Оно произнесёт ответ вслух.
+
+Зеркало сверяет знакомые формулировки со списком и просит локальную модель оценить остальные по смыслу. Модель может ошибиться. Имена выбирают публичные реплики. Камера следит за движением и замечает кота. Зеркало реагирует, если видит его несколько кадров подряд и никто не говорит. При запуске этим скриптом лица не регистрируются, история и прогресс не сохраняются. Для новой игры перезапустите скрипт.
+
+Для текстовой репетиции с той же моделью, без камеры и микрофона, выполните из корня проекта следующую команду. Для выхода введите `/quit`.
+
+```sh
+scripts/Numen-Mirror.command --rehearse
+```
+
+Скрипту нужны [локальная Qwen и llama.cpp](#stream-a-local-model). Для игры также нужны зависимости `audio`, `vision` и `presentation`, [Whisper и Piper Dmitri](#provision-audio-on-a-fresh-checkout), [YuNet и NanoDet](docs/vision.md). Если порт 18035 занят предыдущей игрой, сначала завершите её.
+
 ## Try it
 
 Use Python 3.12 and uv from the repository root. The first install needs access to the packages or a populated cache. After provisioning, the commands in the virtual environment work offline with no accounts, model weights or hardware devices.

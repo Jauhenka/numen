@@ -18,7 +18,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
-    ("pack", "mode"), [("radio_operator", "terminal"), ("oracle", "face"), ("oracle", "head")]
+    ("pack", "mode"),
+    [
+        ("radio_operator", "terminal"),
+        ("oracle", "face"),
+        ("oracle", "head"),
+        ("mirror", "head"),
+    ],
 )
 async def test_player(pack, mode):
     from playwright.async_api import async_playwright, expect
@@ -69,6 +75,8 @@ async def test_player(pack, mode):
             page.on("pageerror", lambda e: errors.append(str(e)))
             await page.goto(url)
             await page.wait_for_selector(f'body[data-view="{mode}"][data-connection="live"]')
+            if pack == "mirror":
+                assert await page.locator("body").get_attribute("data-avatar") == "mirror"
             assert not await page.locator("#debug").is_visible()
             await _display(game, event("1", "text.input", text="hello"), Audience(), "test")
             await page.get_by_text("This is a test.", exact=True).wait_for()

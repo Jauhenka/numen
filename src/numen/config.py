@@ -6,9 +6,11 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import Field, PrivateAttr, StrictBool, StringConstraints, field_validator
 
+from .cast import normalized
 from .contracts import Identifier, Intention, Record, SchemaVersion, SpeechText
 from .objects import Reaction
 from .policy import LORE_LABEL
+from .riddles import PublicRiddle
 from .state import Affect
 
 Line = Annotated[
@@ -56,6 +58,15 @@ class Behavior(Record):
     greeting_cooldown_seconds: float = Field(default=60, strict=True, ge=1, le=86400)
     arrival_delay_seconds: float = Field(default=2, strict=True, ge=0.1, le=60)
     object_reactions: tuple[Reaction, ...] = ()
+    public_riddles: tuple[PublicRiddle, ...] = ()
+
+    @field_validator("public_riddles")
+    @classmethod
+    def unique_names(cls, riddles):
+        names = [normalized(name) for riddle in riddles for name in riddle.names]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate riddle name")
+        return riddles
 
     @field_validator("object_reactions")
     @classmethod
@@ -79,6 +90,7 @@ class Presentation(Record):
     adapter: Literal["terminal", "audio_only", "face"]
     voice_id: Identifier
     asset: Line | None = None
+    avatar: Literal["oracle", "mirror"] = "oracle"
 
 
 class CharacterDefinition(Record):

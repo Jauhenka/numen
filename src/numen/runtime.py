@@ -37,6 +37,7 @@ from .policy import Audience, Policy
 from .providers.llm import LLMProvider
 from .providers.vision import VisionProvider
 from .reflection import ReflectionProposal, consolidate
+from .riddles import RiddleGame
 from .state import CharacterState, Disposition, TurnContext
 from .telemetry import TurnTimings
 
@@ -166,6 +167,7 @@ class Runtime:
         self.graph = build_graph(
             GraphDeps(character, llm, self.last_node_ms, memory, checkpointer)
         )
+        self.avatar = character.presentation.avatar
         self._voice_id = character.presentation.voice_id
         self._language = character.language
         self._voice_visit = None
@@ -177,7 +179,11 @@ class Runtime:
             self._scene = _scenes.setdefault((*key, self.thread_id), self._scene)
         self._lock = self._writer.lock
         self._results: dict[str, TurnResult] = {}
-        self.output = OutputCoordinator(capacity, self._acknowledge if memory else None)
+        riddles = self._behavior.public_riddles
+        self.riddles = RiddleGame(riddles) if riddles else None
+        self.output = OutputCoordinator(
+            capacity, self._acknowledge if memory or riddles else None
+        )
         self._scene.outputs.add(self.output)
         self.timings = TurnTimings()
         self._recent: deque[str] = deque(maxlen=4)
@@ -202,7 +208,10 @@ class Runtime:
             self._arrivals.acknowledge_stage(ack, self.scope.character_id, self.clock())
         if isinstance(self._arrivals, Introductions):
             self._arrivals.delivered(ack, self.clock(), self.scope.character_id)
-        (self._writer.generating or self.memory).acknowledge(self.scope, ack)
+        if self.memory:
+            (self._writer.generating or self.memory).acknowledge(self.scope, ack)
+        if self.riddles:
+            self.riddles.acknowledge(ack, self._scene.interrupt)
 
     def _solo_visit(self):
         if (
@@ -653,6 +662,7 @@ class Runtime:
                     introduction=introduction,
                     reaction=reaction,
                     encounter=encounter,
+                    riddles=self.riddles if not live else None,
                     awaiting_match=introductions and visit is None,
                     dialogue=dialogue,
                     buffered=bool(token or encounter),
@@ -771,6 +781,8 @@ class Runtime:
             ):
                 self._quest_stage = context.quest_stage
                 self._named_greeting = (turn_id, visit)
+            if current and context.riddle_line and context.riddle_line.offer:
+                self.riddles.expect(turn_id, version[1], context.riddle_line)
             for action in cues:
                 await self.output.submit(action)
                 if action.type == "speech.segment":

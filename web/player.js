@@ -42,7 +42,7 @@ async function select(mode) {
   const id = ++generation;
   if (mode === "head") {
     try {
-      head ??= import("/stage.js").then((m) => m.create(canvas));
+      head ??= import("/stage.js").then((m) => m.create(canvas, body.dataset.avatar));
       renderer = await head;
     } catch {
       mode = "face";

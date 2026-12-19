@@ -1,6 +1,7 @@
 """Replaceable mono PCM16 audio boundaries. No hardware imports in the mock profile."""
 
 import asyncio
+import re
 from collections import deque
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass
@@ -177,6 +178,28 @@ class Whisper:
                 return
 
 
+def _mirror_voice(pcm: bytes, rate: int, fear: bool) -> bytes:
+    """Lower the register at the original device rate, with a short hall tail."""
+    import numpy as np
+
+    source = np.frombuffer(pcm, dtype="<i2")
+    # The frightened mirror speaks faster and has less reverberation.
+    step = 0.96 if fear else 0.86
+    voice = np.interp(np.arange(0, len(source), step), np.arange(len(source)), source)
+    mix = np.pad(voice, (0, int(rate * 0.32)))
+    for delay, gain in (
+        (0.041, 0.14),
+        (0.079, 0.10),
+        (0.139, 0.08),
+        (0.212, 0.05),
+        (0.32, 0.035),
+    ):
+        offset = int(rate * delay)
+        mix[offset : offset + len(voice)] += voice * gain * (0.5 if fear else 1)
+    mix *= min(1, 32000 / max(1, np.abs(mix).max()))
+    return mix.astype("<i2").tobytes()
+
+
 class Piper:
     """One CPU voice selected by the operator, never from an untrusted pack path."""
 
@@ -210,8 +233,19 @@ class Piper:
             raise RuntimeError("empty audio")
         return (np.clip(audio.samples, -1, 1) * 32767).astype("<i2").tobytes()
 
+    def _render(self, segment: VoicedSegment):
+        if segment.voice_id != "mirror_deep":
+            return self._generate(segment.text)
+        fear = segment.emotion == "fear"
+        # Piper sometimes runs through an ellipsis. Keep the complete dramatic
+        # line in one segment so the riddle advances only after its last word.
+        pause = bytes(2 * round(self.sample_rate * (0.28 if fear else 0.55)))
+        phrases = re.split(r"(?<=[…!]) +", segment.text, maxsplit=5)
+        raw = pause.join(self._generate(part.replace("…", ".")) for part in phrases)
+        return _mirror_voice(raw, self.sample_rate, fear)
+
     async def synthesize(self, segment: VoicedSegment) -> AsyncIterator[AudioChunk]:
-        pcm = await self.cpu.run(self._generate, segment.text)
+        pcm = await self.cpu.run(self._render, segment)
         yield AudioChunk(
             turn_id=segment.turn_id,
             segment_id=segment.segment_id,

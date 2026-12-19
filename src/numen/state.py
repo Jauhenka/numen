@@ -24,6 +24,7 @@ from .contracts import (
 from .objects import Reaction
 from .output import ReplyStream
 from .policy import Audience
+from .riddles import Line, RiddleGame
 
 
 class Affect(Record):
@@ -303,6 +304,8 @@ class TurnContext:
     reaction: Reaction | None = None
     reacting: bool = False
     encounter: Encounter | None = None
+    riddles: RiddleGame | None = None
+    riddle_line: Line | None = None
     quest_stage: int | None = None
     introduction: str | None = None
     awaiting_match: bool = False

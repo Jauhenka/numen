@@ -18,7 +18,7 @@ FILES = {name: WEB / name for name in ("index.html", "style.css", "player.js", "
 FILES["oracle.glb"] = ROOT / "characters/oracle/assets/oracle.glb"
 
 
-def build_app(view: Presentation, port: int, mode: str):
+def build_app(view: Presentation, port: int, mode: str, avatar="oracle"):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     host = f"127.0.0.1:{port}"
 
@@ -39,7 +39,11 @@ def build_app(view: Presentation, port: int, mode: str):
     @app.get("/")
     async def index():
         return Response(
-            FILES["index.html"].read_text().replace("__MODE__", mode), media_type="text/html"
+            FILES["index.html"]
+            .read_text()
+            .replace("__MODE__", mode)
+            .replace("__AVATAR__", avatar),
+            media_type="text/html",
         )
 
     @app.get("/{name}")
@@ -106,7 +110,7 @@ async def serve(runtime, mode, port):
         view = Presentation(runtime)
         server = _Server(
             uvicorn.Config(
-                build_app(view, port, mode),
+                build_app(view, port, mode, runtime.avatar),
                 access_log=False,
                 log_level="error",
                 lifespan="off",

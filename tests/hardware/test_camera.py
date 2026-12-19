@@ -89,7 +89,11 @@ def test_photo_reader_rejects_blank(tmp_path):
 @pytest.mark.skipif(
     not os.getenv("NUMEN_CAT_IMAGE"), reason="local NanoDet model and cat fixture"
 )
-async def test_cat_frame_drives_oracle_without_camera(monkeypatch):
+@pytest.mark.parametrize(
+    ("character", "emotion", "word"),
+    [("oracle", "joy", "Кошка"), ("mirror", "fear", "разбивает зеркала")],
+)
+async def test_cat_frame_drives_character_without_camera(monkeypatch, character, emotion, word):
     from types import SimpleNamespace
 
     import cv2
@@ -106,12 +110,14 @@ async def test_cat_frame_drives_oracle_without_camera(monkeypatch):
         isOpened=lambda: True, read=lambda: (True, frame), release=lambda: None
     )
     monkeypatch.setattr(cv2, "VideoCapture", lambda _: capture)
-    pack = load_character(Path(__file__).resolve().parents[2] / "characters/oracle")
+    pack = load_character(Path(__file__).resolve().parents[2] / "characters" / character)
     game = Runtime(pack, FakeLLM([]), session_id="fixture")
     screen = Presentation(game)
     device = Device(ROOT, detector=NanoDet(ROOT), on_objects=game.observe_objects)
     stop = asyncio.Event()
-    watch = asyncio.create_task(game.watch_camera(Camera("fixture", "oracle", device.frames())))
+    watch = asyncio.create_task(
+        game.watch_camera(Camera("fixture", character, device.frames()))
+    )
     timer = asyncio.create_task(game.run_timer(stop, interval_s=0.2))
     try:
         async with asyncio.timeout(8):
@@ -120,9 +126,7 @@ async def test_cat_frame_drives_oracle_without_camera(monkeypatch):
                 async for action in game.actions():
                     if action.type == "speech.segment":
                         assert screen.frame.gaze.active and not game.state.tracks
-                        assert (
-                            action.payload.emotion == "joy" and "Кошка" in action.payload.text
-                        )
+                        assert action.payload.emotion == emotion and word in action.payload.text
                         return
     finally:
         stop.set()

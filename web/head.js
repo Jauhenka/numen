@@ -1,6 +1,8 @@
 import * as T from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
+import { lookingGlass, porcelain } from "./mirror.js";
+
 const tau = Math.PI * 2;
 function randomSource() {
   let seed = 519;
@@ -66,7 +68,8 @@ function halo() {
   );
 }
 
-export async function create(canvas) {
+export async function create(canvas, avatar) {
+  const mirror = avatar === "mirror";
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(29, 1, 0.1, 40);
   camera.position.set(0, 0, 8.98);
@@ -76,12 +79,14 @@ export async function create(canvas) {
   const { scene: asset } = await new GLTFLoader().loadAsync("/oracle.glb");
   scene.add(asset);
   const mask = asset.getObjectByName("Oracle");
-  const eyes = ["L", "R"].map((s) => asset.getObjectByName("Iris" + s));
+  const eyes = mirror ? [] : ["L", "R"].map((s) => asset.getObjectByName("Iris" + s));
   const keys = [];
   mask.traverse((mesh) => {
     if (mesh.morphTargetDictionary) keys.push(mesh);
   });
-  const disc = halo();
+  const glow = mirror && porcelain(mask);
+  if (mirror) mask.scale.set(1.025, 1.12, 1);
+  const disc = mirror ? lookingGlass(randomSource()) : halo();
   disc.position.z = -1.1;
   scene.add(disc);
   const light = (color, power, x, y, z) => {
@@ -90,11 +95,11 @@ export async function create(canvas) {
     scene.add(l);
     return l;
   };
-  scene.add(new T.HemisphereLight(0xa2dbfe, 0x552546, 1.02));
-  light(0xffdeb1, 3.4, -4, 6, 5);
-  light(0x36dfec, 2.3, 5, -1, 1.3);
-  light(0xffc176, 5, 1, 5, -4);
-  const fill = light(0xfa9868, 0.65, -1, -4, 3);
+  scene.add(new T.HemisphereLight(0xa2dbfe, 0x552546, mirror ? 0.62 : 1.02));
+  light(mirror ? 0xfff1de : 0xffdeb1, 3.4, -4, 6, 5);
+  light(mirror ? 0xa9c6ee : 0x36dfec, 2.3, 5, -1, 1.3);
+  light(mirror ? 0xffe8c1 : 0xffc176, 5, 1, 5, -4);
+  const fill = light(mirror ? 0x9cb7f0 : 0xfa9868, 0.65, -1, -4, 3);
   const dust = new T.BufferGeometry(),
     positions = [],
     random = randomSource();
@@ -115,7 +120,7 @@ export async function create(canvas) {
       camera.updateProjectionMatrix();
     },
     draw(p, t) {
-      mask.position.y = -0.055 + 0.035 * Math.sin(t * 1.49);
+      mask.position.y = (mirror ? 0.025 : -0.055) + 0.035 * Math.sin(t * 1.49);
       mask.rotation.set(
         0.19 * p.y +
           0.026 * Math.sin(t * 0.97) +
@@ -127,6 +132,10 @@ export async function create(canvas) {
         "YXZ",
       );
       const blink = Math.max(p.blink, 0.23 * p.joy + 0.21 * p.sad + 0.16 * p.think + 0.32 * p.anger);
+      if (mirror) {
+        glow.color.setRGB(0.75 + p.fear * 0.25, 0.92 - p.fear * 0.25, 1 - p.fear * 0.6);
+        mask.position.z = -0.48 * p.fear;
+      }
       for (const [i, eye] of eyes.entries()) {
         const dx = p.x * 0.092 + 0.007 * Math.sin(t * 2);
         eye.position.x = (i ? 1 : -1) * 0.366 + dx;
@@ -151,7 +160,7 @@ export async function create(canvas) {
         }
       }
       fill.intensity = 0.6 + 0.46 * p.joy + 0.09 * p.mouth;
-      disc.rotation.z = t * 0.012;
+      if (!mirror) disc.rotation.z = t * 0.012;
       stars.rotation.z = -t * 0.022;
       stars.material.opacity = 0.65 + 0.2 * Math.sin(t * 1.3);
       renderer.render(scene, camera);

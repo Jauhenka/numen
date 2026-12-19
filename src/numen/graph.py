@@ -214,6 +214,14 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
                 else "Welcome back, {name}!"
             )
             return authored(template.replace("{name}", context.arrival_name), "joy")
+        if context.riddles:
+            # Spoken names select only public lines, even with multiple listeners.
+            line = await context.riddles.respond(
+                context, deps.llm, state["turn_id"], definition.persona.opening
+            )
+            if line:
+                context.riddle_line = line
+                return authored(line.text, line.emotion)
         if context.event.type == "speech.final" and Policy.needs_clarification(
             context.audience, context.listeners
         ):
