@@ -319,3 +319,126 @@ async def test_camera_session_remembers_a_solo_guest_and_forgets_on_camera_off(
         await game.disable_camera()
         assert not faces.permitted() and not faces._templates
         assert "пирожок" in await say(game, "Будем стоять")
+
+
+@pytest.mark.parametrize("loss", ["photo", "face", "both"])
+async def test_cat_speech_finishes_when_phone_moves(loss):
+    import asyncio
+
+    from numen.presentation import Presentation
+    from numen.providers.audio import AudioChunk, FakeSink
+    from numen.voice import VoiceSession
+
+    now = 1.0
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    game.camera_status = "active"
+    screen = Presentation(game)
+    await game.handle(event("presence.entered", track_id="visitor"))
+    await say(game, "Я Евген")
+    generating = asyncio.Event()
+    release = asyncio.Event()
+    playing = asyncio.Event()
+    finish = asyncio.Event()
+
+    class Synth:
+        async def synthesize(self, segment):
+            assert segment.emotion == "fear" and "Уберите" in segment.text
+            generating.set()
+            await release.wait()
+            yield AudioChunk(
+                turn_id=segment.turn_id,
+                segment_id=segment.segment_id,
+                at_s=now,
+                pcm=b"\x00\x20" * 320,
+                sample_rate=16000,
+            )
+
+    class Sink(FakeSink):
+        async def play(self, chunk):
+            playing.set()
+            await finish.wait()
+            await super().play(chunk)
+
+    sink = Sink()
+    cat = Detection(label="cat", x=0.5, y=0.1, confidence=0.91)
+    async with asyncio.timeout(3), VoiceSession(game, None, Synth(), sink, vad=None) as voice:
+        game.observe_objects([cat])
+        now += 0.4
+        game.observe_objects([cat])
+        await game.handle(event("tick"))
+        await generating.wait()
+        if loss in {"photo", "both"}:
+            now += 1.2
+            await game.check_arrival()
+        if loss in {"face", "both"}:
+            await game.handle(event("presence.left", track_id="visitor"))
+        release.set()
+        assert not sink.stops
+        await playing.wait()
+        assert screen.frame.expression == "fear"
+        if loss in {"face", "both"}:
+            await game.handle(event("presence.entered", track_id="return"))
+        now += 2
+        await game.check_arrival()
+        await game.handle(event("tick"))
+        finish.set()
+        await voice.flush()
+        assert len(sink.played) == 1 and not sink.stops
+        assert game.output.receipts[-1].status == "segment.completed"
+        assert game.objects.cooldowns["cat"] == now + 15
+
+
+async def test_brief_cat_sighting_survives_until_tick_and_interruption_does_not_spend_cooldown():
+    now = 1.0
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    game.camera_status = "active"
+    cat = Detection(label="cat", x=0.5, y=0.1, confidence=0.91)
+    game.observe_objects([cat])
+    now += 0.4
+    game.observe_objects([cat])
+    now += 1.2
+    await game.handle(event("tick"))
+    assert not game.objects.gaze
+    assert "Уберите" in (await deliver(game, "segment.cancelled")).text
+    assert not game.objects.cooldowns
+    await game.handle(event("tick"))
+    assert "Уберите" in (await deliver(game)).text
+    await game.handle(event("tick"))
+    assert not [a async for a in game.actions() if a.type == "speech.segment"]
+
+
+@pytest.mark.parametrize("stop", ["pause", "speech", "camera"])
+async def test_cat_line_still_stops_for_explicit_interruptions(stop):
+    import asyncio
+
+    from numen.providers.vision import Camera
+
+    now = 1.0
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    ready = asyncio.Event()
+
+    async def frames():
+        ready.set()
+        await asyncio.Event().wait()
+        yield []
+
+    watch = asyncio.create_task(game.watch_camera(Camera("play", "mirror", frames())))
+    try:
+        await asyncio.wait_for(ready.wait(), 1)
+        cat = Detection(label="cat", x=0.5, y=0.1, confidence=0.91)
+        game.observe_objects([cat])
+        now += 0.4
+        game.observe_objects([cat])
+        await game.handle(event("tick"))
+        (line,) = [a async for a in game.actions() if a.type == "speech.segment"]
+        revoked = game.output.cancellation(line)
+        if stop == "camera":
+            await game.disable_camera()
+        elif stop == "speech":
+            await game.handle(event("speech.started"))
+        else:
+            await game.handle(event("gm.command", command="pause"))
+        assert revoked.is_set()
+    finally:
+        await game.disable_camera()
+        await watch

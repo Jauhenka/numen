@@ -132,3 +132,53 @@ async def test_cat_frame_drives_character_without_camera(monkeypatch, character,
         stop.set()
         await game.disable_camera()
         await asyncio.gather(timer, watch)
+
+
+@pytest.mark.skipif(
+    not os.getenv("NUMEN_CAT_IMAGE") or os.getenv("NUMEN_TEST_VOICE") != "1",
+    reason="needs a local cat photo, NanoDet and Piper",
+)
+async def test_brief_photo_of_cat_produces_complete_mirror_audio():
+    import cv2
+    import numpy as np
+
+    from numen.config import load_character
+    from numen.contracts import Event
+    from numen.providers.audio import FakeSink, Piper
+    from numen.providers.llm import FakeLLM
+    from numen.providers.objects import NanoDet
+    from numen.runtime import Runtime
+    from numen.voice import VoiceSession
+
+    pack = load_character(Path(__file__).resolve().parents[2] / "characters/mirror")
+    now = 1.0
+    game = Runtime(pack, FakeLLM([]), session_id="photo", clock=lambda: now)
+    game.camera_status = "active"
+    detector = NanoDet(ROOT)
+    image = cv2.imread(os.environ["NUMEN_CAT_IMAGE"])
+    models = Path(os.getenv("NUMEN_AUDIO_MODELS", ".tools/voices"))
+    tts = Piper(models / "vits-piper-ru_RU-dmitri-medium", speed=0.96)
+    sink = FakeSink()
+    async with asyncio.timeout(10), VoiceSession(game, None, tts, sink, vad=None) as voice:
+        game.observe_objects(detector.detect(image))
+        now += 0.4
+        game.observe_objects(detector.detect(image))
+        now += 1.2
+        game.observe_objects([])
+        await game.handle(
+            Event(
+                event_id="tick",
+                session_id="photo",
+                character_id="mirror",
+                type="tick",
+                payload={},
+            )
+        )
+        await voice.flush()
+        (clip,) = sink.played
+        audio = np.frombuffer(clip.pcm, dtype="<i2")
+        assert len(audio) > 3 * clip.sample_rate
+        assert np.abs(audio).max() > 1000
+        (ack,) = game.output.receipts
+        assert ack.status == "segment.completed"
+        assert ack.delivered_end == len(pack.behavior.object_reactions[0].text)

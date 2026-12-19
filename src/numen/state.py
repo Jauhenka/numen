@@ -309,6 +309,7 @@ class TurnContext:
     quest_stage: int | None = None
     introduction: str | None = None
     awaiting_match: bool = False
+    defer_greeting: bool = False
     dialogue: tuple[tuple[str, str], ...] = ()
     proactive: bool = False
     listeners: int = 0

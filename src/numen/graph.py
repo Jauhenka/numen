@@ -170,6 +170,7 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
             can_speak
             and not context.preempted
             and not context.awaiting_match
+            and not context.defer_greeting
             and should_initiate(
                 current,
                 context.event,

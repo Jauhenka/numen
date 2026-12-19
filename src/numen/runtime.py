@@ -74,16 +74,20 @@ class _Scene:
         ):
             raise ValueError("player displays require a public audience")
 
-    async def observe(self, event: Event, audience: Audience) -> tuple[int, int]:
+    async def observe(
+        self, event: Event, audience: Audience, *, public_reaction=False
+    ) -> tuple[int, int]:
         changed = self.audience != audience
         if changed:
             self.audience = audience
             self.version += 1
+        tracking_change = event.type in {"presence.left", "presence.entered"} or (
+            isinstance(event.payload, Position) and event.payload.confidence < 0.6
+        )
         if (
             changed
-            or event.type in {"speech.started", "presence.left", "presence.entered"}
-            or isinstance(event.payload, Position)
-            and event.payload.confidence < 0.6
+            or event.type == "speech.started"
+            or (tracking_change and not public_reaction)
             or isinstance(event.payload, Control)
             and event.payload.command == "pause"
             or ((self.active and self.active.event.type == "tick") or self.queued_greeting)
@@ -182,7 +186,8 @@ class Runtime:
         riddles = self._behavior.public_riddles
         self.riddles = RiddleGame(riddles) if riddles else None
         self.output = OutputCoordinator(
-            capacity, self._acknowledge if memory or riddles else None
+            capacity,
+            self._acknowledge if memory or riddles or self._behavior.object_reactions else None,
         )
         self._scene.outputs.add(self.output)
         self.timings = TurnTimings()
@@ -204,6 +209,15 @@ class Runtime:
         self._camera_done = asyncio.Event()
 
     def _acknowledge(self, ack):
+        if (
+            self._object_turn
+            and ack.turn_id == self._object_turn[0]
+            and ack.status != "segment.started"
+        ):
+            _, rule = self._object_turn
+            self._object_turn = None
+            if rule.hold_s and ack.status == "segment.completed":
+                self.objects.mark(rule, self.clock())
         if isinstance(self._arrivals, ArrivalMatcher):
             self._arrivals.acknowledge_stage(ack, self.scope.character_id, self.clock())
         if isinstance(self._arrivals, Introductions):
@@ -246,8 +260,9 @@ class Runtime:
         """Withdraw a named greeting if its visit, consent or camera is gone."""
         self._focus_object()
         if self._object_turn:
-            turn, label = self._object_turn
-            if not self.objects.gaze or self.objects.target.label != label:
+            turn, rule = self._object_turn
+            lost = not self.objects.gaze or self.objects.target.label != rule.label
+            if self.camera_status != "active" or (lost and not rule.hold_s):
                 self._object_turn = None
                 await self.output.cancel(turn)
         if isinstance(self._arrivals, Introductions):
@@ -474,6 +489,19 @@ class Runtime:
             version = (self._scene.version, self._scene.interrupt)
             return await self._turn(event, self._scene.audience, version)
 
+    def _playing_public_reaction(self):
+        # A photo can cover the viewer's face. Only the standalone, public
+        # object line may survive track changes, never a personal greeting.
+        return bool(
+            self._object_turn
+            and self._object_turn[1].hold_s
+            and self._scene.queued_greeting == self._object_turn[0]
+            and self.output.speech_pending
+            and self.camera_status == "active"
+            and self.memory is None
+            and self._scene.audience == Audience()
+        )
+
     async def handle(self, event: Event, *, audience: Audience | None = None) -> TurnResult:
         if (event.character_id, event.session_id) != (
             self.scope.character_id,
@@ -495,7 +523,9 @@ class Runtime:
 
         outcome = pending[event.event_id] = asyncio.get_running_loop().create_future()
         try:
-            version = await self._scene.observe(event, audience)
+            version = await self._scene.observe(
+                event, audience, public_reaction=self._playing_public_reaction()
+            )
             # Bind before waiting for the writer. A stop during the graph must
             # also invalidate recognition that has yet to start.
             if event.type == "speech.started":
@@ -651,9 +681,10 @@ class Runtime:
                     event.type == "tick"
                     and not self.output.speech_pending
                     and not self._scene.onset
-                    and not waiting
                 ):
-                    reaction = self.objects.pending(self.clock())
+                    pending = self.objects.pending(self.clock())
+                    if pending and (pending.hold_s or not waiting):
+                        reaction = pending
                 context = TurnContext(
                     event,
                     audience,
@@ -669,6 +700,8 @@ class Runtime:
                     riddles=self.riddles if not live or guests else None,
                     awaiting_match=visit is None
                     and (introductions or (guests and len(self.state.tracks) == 1 and waiting)),
+                    defer_greeting=self._playing_public_reaction()
+                    or bool(reaction and reaction.hold_s),
                     dialogue=dialogue,
                     buffered=bool(token or encounter or (guests and visit)),
                 )
@@ -779,8 +812,9 @@ class Runtime:
                 self._scene.onset = None
             self._scene.privacy_version = self._privacy_version
             if current and context.reacting and context.valid:
-                self.objects.mark(reaction, self.clock())
-                self._object_turn = (turn_id, reaction.label)
+                if not reaction.hold_s:
+                    self.objects.mark(reaction, self.clock())
+                self._object_turn = (turn_id, reaction)
                 self._scene.queued_greeting = turn_id
             elif (
                 current

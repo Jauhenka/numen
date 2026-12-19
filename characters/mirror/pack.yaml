@@ -21,6 +21,7 @@ behavior:
     - label: cat
       priority: 10
       cooldown_s: 15
+      hold_s: 4
       emotion: fear
       text: "О нет, это кот! Уберите этого страшного зверя! Он же разбивает зеркала! Ох, дрожит моё серебро…"
   public_riddles:

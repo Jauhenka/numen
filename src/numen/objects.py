@@ -22,6 +22,8 @@ class Reaction(Record):
     emotion: Emotion = "curiosity"
     priority: int = Field(default=1, ge=1, le=10)
     cooldown_s: float = Field(default=60, ge=5, le=3600)
+    # A fleeting sighting can trigger a complete line, even after gaze moves on.
+    hold_s: float = Field(default=0, ge=0, le=15)
 
 
 class ObjectFocus:
@@ -34,14 +36,18 @@ class ObjectFocus:
         self.clear()
 
     def clear(self):
+        self.held = None
         self.target = None
         self.last = None
         self.gaze = None
         self.spoken = False
 
     def expire(self, now):
+        if self.held and now > self.held[1]:
+            self.held = None
         if self.last is not None and now - self.last > 1:
-            self.clear()
+            self.target = self.last = self.gaze = None
+            self.spoken = False
 
     def observe(self, objects, now):
         self.expire(now)
@@ -52,24 +58,30 @@ class ObjectFocus:
         )
         if not best:
             return
-        if not self.target or best.label != self.target.label:
+        if self.target and best.label != self.target.label:
             self.clear()
-        elif now - self.last >= 0.1:
+        if self.target and now - self.last >= 0.1:
             base = self.gaze or self.target
             self.gaze = LookAt(x=(base.x + best.x) / 2, y=(base.y + best.y) / 2, active=True)
         self.target = best
         self.last = now
+        rule = self.rules[best.label]
+        if rule.hold_s and self.gaze and not self.spoken:
+            self.held = (rule, now + rule.hold_s)
 
     def pending(self, now):
         self.expire(now)
-        if (
-            self.gaze
-            and not self.spoken
-            and now >= max(self.next_line, self.cooldowns.get(self.target.label, 0))
-        ):
-            return self.rules[self.target.label]
+        if self.gaze:
+            rule = self.rules[self.target.label]
+        elif self.held:
+            rule = self.held[0]
+        else:
+            return None
+        if not self.spoken and now >= max(self.next_line, self.cooldowns.get(rule.label, 0)):
+            return rule
 
     def mark(self, rule, now):
-        self.spoken = True
+        self.held = None
+        self.spoken = bool(self.target and self.target.label == rule.label)
         self.next_line = now + 8
         self.cooldowns[rule.label] = now + rule.cooldown_s
