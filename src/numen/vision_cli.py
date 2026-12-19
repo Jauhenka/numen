@@ -260,13 +260,9 @@ async def camera_session(runtime, args):
     stop = asyncio.Event()
     detector = None
     if getattr(args, "objects", False) and runtime.objects.rules:
-        from .providers.objects import NanoDet
+        from .providers.objects import LocalObjects
 
-        try:
-            detector = NanoDet(args.vision_models)
-            print("Local object tracking ON.", file=sys.stderr)
-        except Exception:  # noqa: BLE001 - optional native backend
-            print("Object detector unavailable. Continuing with faces.", file=sys.stderr)
+        detector = LocalObjects(args.vision_models, runtime.objects.rules)
     provider = Camera(
         runtime.scope.session_id,
         runtime.scope.character_id,

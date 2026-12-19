@@ -20,7 +20,7 @@ Numen runs fictional characters for live-action role-playing games. The text and
 scripts/Numen-Mirror.command --rehearse
 ```
 
-Скрипту нужны [локальная Qwen и llama.cpp](#stream-a-local-model). Для игры также нужны зависимости `audio`, `vision` и `presentation`, [Whisper и Piper Dmitri](#provision-audio-on-a-fresh-checkout), [YuNet, NanoDet и для узнавания гостей SFace](docs/vision.md). Если порт 18035 занят предыдущей игрой, сначала завершите её.
+Скрипту нужны [локальная Qwen и llama.cpp](#stream-a-local-model). Для игры также нужны зависимости `audio`, `vision` и `presentation`, [Whisper и Piper Dmitri](#provision-audio-on-a-fresh-checkout), [YuNet и для узнавания гостей SFace](docs/vision.md). На Mac зеркало ищет кота через [Apple Vision](docs/vision.md#object-reactions) и при необходимости повторно проверяет центр кадра. NanoDet служит запасным детектором. Если порт 18035 занят предыдущей игрой, сначала завершите её.
 
 ## Try it
 

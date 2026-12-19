@@ -1,9 +1,11 @@
-"""OpenCV Zoo NanoDet Plus 416. Decode just the best target per class."""
+"""Route each configured object class to one local detector."""
 
+import sys
 from typing import Protocol
 
-from numen.objects import Detection
+from numen.objects import MIN_CONFIDENCE, Detection
 
+from .apple_vision import AppleVision
 from .vision import checked_model
 
 _CLASSES = {
@@ -20,6 +22,50 @@ _CLASSES = {
 
 class ObjectDetector(Protocol):
     def detect(self, image) -> list[Detection]: ...
+
+
+class LocalObjects:
+    def __init__(self, folder, labels):
+        self.folder = folder
+        self.nano_labels = set(labels)
+        self.apple = self.nano = None
+        if sys.platform == "darwin":
+            try:
+                apple = AppleVision(self.nano_labels)
+                if apple.labels:
+                    self.apple = apple
+                    self.nano_labels -= apple.labels
+                    print("Apple Vision:", ", ".join(sorted(apple.labels)), file=sys.stderr)
+            except Exception:  # noqa: BLE001 - optional OS framework or bridge missing
+                print("Apple Vision unavailable. Trying NanoDet.", file=sys.stderr)
+        if self.nano_labels:
+            self._load_nano()
+
+    def _load_nano(self):
+        try:
+            self.nano = NanoDet(self.folder)
+            print("NanoDet ON.", file=sys.stderr)
+        except Exception:  # noqa: BLE001 - an unavailable model must not disable Vision
+            print("NanoDet unavailable.", file=sys.stderr)
+
+    def detect(self, image) -> list[Detection]:
+        hits = []
+        if self.apple:
+            try:
+                hits = self.apple.detect(image)
+            except Exception:  # noqa: BLE001 - isolate native inference failures
+                print("Apple Vision stopped. Trying NanoDet.", file=sys.stderr)
+                if not self.nano_labels:
+                    self._load_nano()
+                self.nano_labels.update(self.apple.labels)
+                self.apple = None
+        if self.nano:
+            try:
+                hits.extend(d for d in self.nano.detect(image) if d.label in self.nano_labels)
+            except Exception:  # noqa: BLE001 - isolate native inference failures
+                self.nano = None
+                print("NanoDet stopped.", file=sys.stderr)
+        return hits
 
 
 class NanoDet:
@@ -57,7 +103,7 @@ class NanoDet:
             for index, label in _CLASSES.items():
                 cell = int(scores[:, index].argmax())
                 confidence = float(scores[cell, index])
-                if confidence < 0.45 or (
+                if confidence < MIN_CONFIDENCE or (
                     label in hits and hits[label].confidence >= confidence
                 ):
                     continue

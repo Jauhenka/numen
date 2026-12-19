@@ -86,22 +86,45 @@ def test_photo_reader_rejects_blank(tmp_path):
         read_photo(OpenCV(ROOT, matching=True), path)
 
 
-@pytest.mark.skipif(
-    not os.getenv("NUMEN_CAT_IMAGE"), reason="local NanoDet model and cat fixture"
+@pytest.fixture(
+    params=[
+        "nanodet",
+        pytest.param(
+            "apple",
+            marks=pytest.mark.skipif(
+                os.getenv("NUMEN_TEST_APPLE_VISION") != "1", reason="local Apple Vision"
+            ),
+        ),
+    ]
 )
+def cat_scene(request, character):
+    from numen.config import load_character
+    from numen.providers.objects import LocalObjects, NanoDet
+
+    pack = load_character(Path(__file__).resolve().parents[2] / "characters" / character)
+    if request.param == "nanodet":
+        yield pack, NanoDet(ROOT)
+        return
+    detector = LocalObjects(ROOT, {rule.label for rule in pack.behavior.object_reactions})
+    assert detector.apple and "cat" in detector.apple.labels
+    yield pack, detector
+    assert detector.apple, "Apple Vision fell back to NanoDet"
+
+
+@pytest.mark.skipif(not os.getenv("NUMEN_CAT_IMAGE"), reason="local models and cat fixture")
 @pytest.mark.parametrize(
     ("character", "emotion", "word"),
     [("oracle", "joy", "Кошка"), ("mirror", "fear", "разбивает зеркала")],
 )
-async def test_cat_frame_drives_character_without_camera(monkeypatch, character, emotion, word):
+async def test_cat_frame_drives_character_without_camera(
+    monkeypatch, character, emotion, word, cat_scene
+):
     from types import SimpleNamespace
 
     import cv2
 
-    from numen.config import load_character
     from numen.presentation import Presentation
     from numen.providers.llm import FakeLLM
-    from numen.providers.objects import NanoDet
     from numen.providers.vision import Camera, Device
     from numen.runtime import Runtime
 
@@ -110,10 +133,10 @@ async def test_cat_frame_drives_character_without_camera(monkeypatch, character,
         isOpened=lambda: True, read=lambda: (True, frame), release=lambda: None
     )
     monkeypatch.setattr(cv2, "VideoCapture", lambda _: capture)
-    pack = load_character(Path(__file__).resolve().parents[2] / "characters" / character)
+    pack, detector = cat_scene
     game = Runtime(pack, FakeLLM([]), session_id="fixture")
     screen = Presentation(game)
-    device = Device(ROOT, detector=NanoDet(ROOT), on_objects=game.observe_objects)
+    device = Device(ROOT, detector=detector, on_objects=game.observe_objects)
     stop = asyncio.Event()
     watch = asyncio.create_task(
         game.watch_camera(Camera("fixture", character, device.frames()))
@@ -136,25 +159,23 @@ async def test_cat_frame_drives_character_without_camera(monkeypatch, character,
 
 @pytest.mark.skipif(
     not os.getenv("NUMEN_CAT_IMAGE") or os.getenv("NUMEN_TEST_VOICE") != "1",
-    reason="needs a local cat photo, NanoDet and Piper",
+    reason="needs a local cat photo, object detector and Piper",
 )
-async def test_brief_photo_of_cat_produces_complete_mirror_audio():
+@pytest.mark.parametrize("character", ["mirror"])
+async def test_brief_photo_of_cat_produces_complete_mirror_audio(cat_scene):
     import cv2
     import numpy as np
 
-    from numen.config import load_character
     from numen.contracts import Event
     from numen.providers.audio import FakeSink, Piper
     from numen.providers.llm import FakeLLM
-    from numen.providers.objects import NanoDet
     from numen.runtime import Runtime
     from numen.voice import VoiceSession
 
-    pack = load_character(Path(__file__).resolve().parents[2] / "characters/mirror")
+    pack, detector = cat_scene
     now = 1.0
     game = Runtime(pack, FakeLLM([]), session_id="photo", clock=lambda: now)
     game.camera_status = "active"
-    detector = NanoDet(ROOT)
     image = cv2.imread(os.environ["NUMEN_CAT_IMAGE"])
     models = Path(os.getenv("NUMEN_AUDIO_MODELS", ".tools/voices"))
     tts = Piper(models / "vits-piper-ru_RU-dmitri-medium", speed=0.96)

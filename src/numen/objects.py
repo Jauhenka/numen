@@ -7,6 +7,7 @@ from pydantic import Field
 from .contracts import Emotion, LookAt, Record, SpeechText
 
 Label = Literal["cat", "dog", "knife", "book", "clock", "bottle", "cup", "bird"]
+MIN_CONFIDENCE = 0.45
 
 
 class Detection(Record):
@@ -52,7 +53,7 @@ class ObjectFocus:
     def observe(self, objects, now):
         self.expire(now)
         best = max(
-            (d for d in objects if d.confidence >= 0.45 and d.label in self.rules),
+            (d for d in objects if d.confidence >= MIN_CONFIDENCE and d.label in self.rules),
             key=lambda d: (self.rules[d.label].priority, d.confidence),
             default=None,
         )
