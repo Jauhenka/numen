@@ -14,7 +14,7 @@ numen run --character characters/radio_operator --present terminal --open-screen
 
 Run one at a time. Enter lines in the terminal after the display loads. Type `/quit` to shut down. Without `--open-screen`, open the entire printed URL, including the fragment. The token grants live viewing for this run. Keep it local and avoid sharing it. Use `--port 0` to choose a free port. Reload after a connection loss to rejoin if automatic retries fail. Use the new URL after a restart.
 
-Add `--present head --open-screen` to the [local inference](../README.md#stream-a-local-model) or [voice](../README.md#speak-with-a-character) command. Typed output gets captions and expressions. Only speech playback drives the live mouth. With consent, `--camera on` adds anonymous gaze tracking. Verified player and faction sessions cannot use the public screen. No device is opened by the browser.
+Add `--present head --open-screen` to the [local inference](../README.md#stream-a-local-model) or [voice](../README.md#speak-with-a-character) command. Typed output gets captions and expressions. Only speech playback drives the live mouth. With consent, `--camera on` adds anonymous gaze tracking. Verified player and faction sessions cannot use the public screen. This applies to all runtime handles sharing the live session and character. No device is opened by the browser.
 
 | Player key | Action |
 | --- | --- |
@@ -49,7 +49,7 @@ The [FastAPI WebSocket endpoint](../src/numen/server.py) binds IPv4 loopback. It
 {"type":"hello","schema_version":1,"token":"TOKEN"}
 ```
 
-The server returns a silent `snapshot` followed by `state` or `speech.cancel` frames. Any further client messages terminate the connection. Frames contain `schema_version`, `run_id`, `character_id`, optional `turn_id` and `segment_id`, monotonic `sequence` and `at_s` (server clock in seconds), cancellation `epoch`, `status`, `expression`, `intensity`, `gaze`, `mouth` and `caption`. No input dialogue, track IDs, memory, audio or commands cross this interface. Caption rendering uses literal text. At most one pending frame per subscriber is retained. Sequence gaps are expected. A higher epoch invalidates older motion even when the explicit stop was coalesced. Reconnection suppresses previous captions and any phrase in progress. Use a trusted computer and trusted browser profile. Loopback does not provide isolation from other local applications.
+The server returns a silent `snapshot` followed by `state` or `speech.cancel` frames. Any further client messages terminate the connection. Frames contain `schema_version`, `run_id`, `character_id`, optional `turn_id` and `segment_id`, monotonic `sequence` and `at_s` (server clock in seconds), cancellation `epoch`, `status`, `expression`, `intensity`, `gaze`, `mouth`, `sample_at_s` and `caption`. No input dialogue, track IDs, memory, audio or commands cross this interface. Caption rendering uses literal text. At most one pending frame per subscriber is retained. Sequence gaps are expected. A higher epoch invalidates older motion even when the explicit stop was coalesced. Reconnection suppresses previous captions and any phrase in progress. Use a trusted computer and trusted browser profile. Loopback does not provide isolation from other local applications.
 
 ## Art and dependencies
 

@@ -41,6 +41,7 @@ class Frame(Record):
     intensity: float = Field(default=0.5, ge=0, le=1)
     gaze: LookAt = LookAt(x=0, y=0, active=False)
     mouth: float = Field(default=0, ge=0, le=1)
+    sample_at_s: float | None = Field(default=None, ge=0)
     caption: str = Field(default="", max_length=1024)
 
 
@@ -63,16 +64,24 @@ class Presentation:
         self.clients: dict[asyncio.Queue, int] = {}
         self.speech_seq = 0
         self.lines: list[tuple[int, str]] = []
-        self.last_sample = -1.0
         self.update_state(state)
         runtime.output.presentation = self
 
     def _publish(self, kind="state", **updates):
         old = self.frame
+        now = self.clock()
+        if updates.get("status", old.status) != "speaking":
+            updates["sample_at_s"] = None
+        elif (
+            "sample_at_s" not in updates
+            and old.sample_at_s is not None
+            and now - old.sample_at_s >= 0.23
+        ):
+            updates["mouth"] = 0
         self.frame = Frame(
             **(
                 old.model_dump()
-                | {"type": kind, "sequence": old.sequence + 1, "at_s": self.clock()}
+                | {"type": kind, "sequence": old.sequence + 1, "at_s": now}
                 | updates
             )
         )
@@ -95,6 +104,7 @@ class Presentation:
         return frame.model_copy(
             update={
                 "mouth": 0.0,
+                "sample_at_s": None,
                 "caption": "",
                 "segment_id": None,
                 "status": "idle" if frame.status == "speaking" else frame.status,
@@ -175,13 +185,11 @@ class Presentation:
         action = self.pending.get(segment_id)
         if not action or action.turn_id != turn_id:
             return
+        now = self.clock()
         if self.frame.segment_id != segment_id:
-            self._speech(action, mouth=openness, status="speaking")
-        elif self.clock() - self.last_sample >= 1 / 30:
-            self._publish(mouth=openness)
-        else:
-            return
-        self.last_sample = self.clock()
+            self._speech(action, mouth=openness, status="speaking", sample_at_s=now)
+        elif self.frame.sample_at_s is None or now - self.frame.sample_at_s >= 1 / 30:
+            self._publish(mouth=openness, sample_at_s=now)
 
     def receipt(self, ack: DeliveryAck):
         if ack.status == "segment.started":

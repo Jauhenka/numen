@@ -20,12 +20,16 @@ Development Mac, M1 Max 64 GiB, Python 3.12.14. Baseline `5dabc58` passed 228 te
 
 | Check | Observed result |
 | --- | --- |
-| `pytest -q tests/integration/test_presentation_contract.py` | 15 passed |
-| `pytest -q` and Ruff lint and format | 243 passed, 15 opt-in skips. Both Ruff checks clean. |
+| `pytest -q tests/integration/test_presentation_contract.py` | 18 passed |
+| `pytest -q` and Ruff lint and format | 246 passed, 15 opt-in skips. Both Ruff checks clean. |
 | Playwright 1.66.1, WebKit 27.2, 960 × 720 | Three passes covering both fixture packs, all three displays, silent reload, simulated output, interruption, switching and deterministic poses. Visually checked the 1000 × 820 renders. |
 | Existing Local LLM Qwen4-35B-A3B-Heretic-Q6_K, llama.cpp Metal, context 16384, Piper Dmitri and Denis | Two short public Russian turns through WebKit. The 3D Oracle showed mouth activity then a cancelled segment. The simple radio operator mask showed mouth activity then a completed segment. Both returned to idle with zero mouth opening. In-memory sink with 20 ms blocks. No model download or audio devices. |
 | Scripted 3D loop, headless WebKit, 1000 × 820, two seconds warmup, twelve seconds sampling | Initial 22.16 FPS with relative callback cutoff. Fixed 30 Hz deadline schedule yielded 359 intervals over 11.967 s, 30.00 FPS rounded, median 33 ms, P95 35 ms, maximum 38 ms. WebGL clear call timestamps only. Single run without model, voice or camera. |
 | Recorded clip | FFmpeg decoded all 360 H.264 frames and mono AAC over 12 seconds. |
+
+The initial Task 7 commit also passed an offline installation from a fresh Git archive. Both characters validated, seven replay steps matched, five local CPU model tests passed and six opt-in cases skipped. Missing audio and camera models fell back to text. An independent CLI and WebKit walkthrough checked the height limit, captions in all three views, silent reload and clean shutdown.
+
+Review tests reproduced three defects. One runtime could start a verified utterance and a second handle could finish it on a public screen. All handles sharing a scene now check public audience eligibility before input and at the turn boundary. An interrupted queued turn could restart the thinking pose. The display now checks the interruption version before that cue. A gaze or timer frame could prolong stale mouth motion. The playback sample timestamp now travels separately from visual updates. All three regressions and the browser checks pass after the fixes.
 
 ## Continue development
 

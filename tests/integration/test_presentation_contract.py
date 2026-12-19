@@ -242,10 +242,12 @@ async def test_rejoin_mid_phrase_stays_silent_until_next_phrase():
     game = session()
     view = Presentation(game)
     action = await say(game)
+    now = game.clock()
+    view.clock = lambda: now
     view.level(action.turn_id, action.action_id, 1)
     async with view.subscribe() as late:
         assert (await late.get()).mouth == 0
-        view.last_sample = -1
+        now += 1
         view.level(action.turn_id, action.action_id, 0.6)
         assert (await late.get()).mouth == 0
         await confirm(game, action)
@@ -277,3 +279,77 @@ def test_open_screen_requires_display_flag():
     ]
     result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
     assert result.returncode == 2 and "--present" in result.stderr
+
+
+async def test_public_screen_blocks_verified_onset_across_shared_handles(tmp_path):
+    from numen.memory import MemoryRepository
+    from numen.policy import Audience
+
+    pack = load_character(ROOT / "characters/oracle")
+    model = FakeLLM([LLMChunk(text="Faction reply.")])
+    with MemoryRepository(tmp_path / "game.sqlite") as repo:
+        player = Runtime(pack, model, session_id="demo", memory=repo)
+        other = Runtime(pack, model, session_id="demo", memory=repo)
+        view = Presentation(player)
+        verified = Audience(
+            known_ids=("p",),
+            speaker_id="p",
+            verified_roles={"p": ("order",)},
+            unknown_present=False,
+        )
+        onset = event(other, "speech.started")
+        async with view.subscribe() as frames:
+            await frames.get()
+            with pytest.raises(ValueError, match="public"):
+                await other.handle(onset, audience=verified)
+            assert await player.finish_speech(onset.event_id, "Янтарный ключ") is None
+            assert not model.requests and frames.empty()
+        with pytest.raises(ValueError, match="public"):
+            await other.handle(event(other, "text.input", text="hello"), audience=verified)
+
+
+async def test_interrupted_waiting_turn_cannot_restart_thinking():
+    started = asyncio.Event()
+
+    class Blocked:
+        async def stream(self, request):
+            started.set()
+            await asyncio.Event().wait()
+            yield LLMChunk(text="Stale")
+
+    game = Runtime(load_character(ROOT / "characters/oracle"), Blocked(), session_id="demo")
+    view = Presentation(game)
+    first = event(game, "text.input", text="hello")
+    active = asyncio.create_task(game.handle(first))
+    await asyncio.wait_for(started.wait(), 2)
+    assert view.frame.status == "thinking"
+    queued = asyncio.create_task(game.handle(first.model_copy(update={"event_id": "queued"})))
+    await asyncio.sleep(0)
+    await game.interrupt("stop")
+    reset = view.frame
+    results = await asyncio.wait_for(asyncio.gather(active, queued), 2)
+    assert all(not result.action_ids for result in results)
+    assert view.frame.status == view.frame.expression == "idle"
+    assert view.frame.epoch == reset.epoch and not view.frame.caption
+
+
+async def test_idle_updates_do_not_reopen_mouth_during_playback_gap():
+    now = 1.0
+    game = Runtime(
+        load_character(ROOT / "characters/oracle"),
+        FakeLLM([LLMChunk(text="Hello.")]),
+        session_id="demo",
+        clock=lambda: now,
+    )
+    view = Presentation(game)
+    action = await say(game)
+    async with view.subscribe() as frames:
+        view.level(action.turn_id, action.action_id, 1)
+        sample = await frames.get()
+        assert sample.mouth == 1
+        now += 1
+        await game.handle(event(game, "tick"))
+        stale = await frames.get()
+        assert stale.mouth == 0
+        view.level(action.turn_id, action.action_id, 0.8)
+        assert (await frames.get()).mouth == 0.8

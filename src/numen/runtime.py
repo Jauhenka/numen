@@ -63,6 +63,13 @@ class _Scene:
         for output in self.outputs:
             await output.interrupt()
 
+    def check_display_audience(self, audience: Audience) -> None:
+        # Onset and endpoint may be processed by different handles on this scene.
+        if not audience.unknown_present and any(
+            output.presentation is not None for output in self.outputs
+        ):
+            raise ValueError("player displays require a public audience")
+
     async def observe(self, event: Event, audience: Audience) -> tuple[int, int]:
         changed = self.audience != audience
         if changed:
@@ -383,8 +390,7 @@ class Runtime:
             raise ValueError("event outside runtime scope")
         await self.refresh_privacy()
         audience = audience.model_copy(deep=True) if audience else Audience()
-        if self.output.presentation and not audience.unknown_present:
-            raise ValueError("player displays require a public audience")
+        self._scene.check_display_audience(audience)
         pending = self._scene.pending
         if existing := pending.get(event.event_id):
             # A retry joins the original outcome, including failure. Changed
@@ -416,6 +422,7 @@ class Runtime:
     async def _turn(
         self, event: Event, audience: Audience, version: tuple[int, int]
     ) -> TurnResult:
+        self._scene.check_display_audience(audience)
         turn_id = None
         try:
             with self.memory.transaction() if self.memory else nullcontext():
@@ -429,6 +436,7 @@ class Runtime:
                 turn_id = self.output.begin(self._run_id)
                 if (
                     self.output.presentation
+                    and version == (self._scene.version, self._scene.interrupt)
                     and event.type in {"text.input", "speech.final"}
                     and event.payload.addressed
                 ):

@@ -62,7 +62,9 @@ function apply(next) {
     caption.textContent = next.caption;
     textEnd = performance.now() + Math.max(4500, next.caption.length * 75);
   }
-  received = performance.now();
+  if (isDemo || next.segment_id !== state.segment_id || next.sample_at_s !== state.sample_at_s) {
+    received = performance.now();
+  }
   state = next;
   body.dataset.status = state.status;
 }
