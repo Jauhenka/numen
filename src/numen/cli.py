@@ -51,8 +51,20 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None
         )
     async with (
         Runtime.open(character, provider, session_id=args.session, db_path=args.db) as runtime,
+        AsyncExitStack() as screens,
         vision_cli.camera_session(runtime, args),
     ):
+        if args.present:
+            try:
+                from .server import serve
+            except ImportError:
+                raise RuntimeError("install the presentation extra") from None
+            url = await screens.enter_async_context(serve(runtime, args.present, args.port))
+            print(f"Player screen · {url}", file=sys.stderr, flush=True)
+            if args.open_screen:
+                import webbrowser
+
+                await asyncio.to_thread(webbrowser.open_new_tab, url)
         if args.input == "voice":
             await _voice(runtime, character, args)
             print("Voice unavailable · text fallback", file=sys.stderr)
@@ -184,7 +196,7 @@ async def _terminal(
         print(f"{name} ({args.profile}) · /quit to exit")
     while True:
         try:
-            if args.camera == "on":
+            if args.camera == "on" or runtime.output.presentation:
                 line = await _drain_until(
                     runtime, asyncio.create_task(_camera_line(interactive)), name
                 )
@@ -254,6 +266,15 @@ def main() -> int:
     run.add_argument("--thinking", action="store_true")
     run.add_argument("--max-tokens", type=int, default=1024)
     run.add_argument("--prompt-bytes", type=int, default=8192)
+    run.add_argument(
+        "--present", choices=("head", "face", "terminal"), help="read-only public player screen"
+    )
+    run.add_argument(
+        "--open-screen", action="store_true", help="open the public display in your browser"
+    )
+    run.add_argument(
+        "--port", type=int, default=8047, help="loopback display port (0 for automatic)"
+    )
     run.add_argument("--timings", action="store_true")
     run.add_argument("--input", choices=["text", "voice"], default="text")
     run.add_argument("--audio-models", type=Path, default=Path(".tools/voices"))
@@ -301,6 +322,10 @@ def main() -> int:
             if args.command == "run" and args.faction and not args.player:
                 parser.error("--faction requires --player")
             if args.command == "run":
+                if args.open_screen and not args.present:
+                    parser.error("--open-screen requires --present")
+                if args.present and args.player:
+                    parser.error("player displays are for public sessions only")
                 if args.camera == "on" and args.player:
                     parser.error("anonymous camera mode cannot assert --player")
                 if args.check_in and (args.input != "text" or not args.player or not args.db):

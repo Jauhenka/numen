@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "model": "node sculpt.mjs",
+    "build": "esbuild head.js --bundle --format=esm --minify --legal-comments=inline --outfile=stage.js"
+  },
+  "devDependencies": {
+    "three": "0.180.0",
+    "esbuild": "0.25.12"
+  }
+}

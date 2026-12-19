@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from .contracts import ActionEnvelope, DeliveryAck, SpeechCancel, SpeechSegment
+from .presentation import Presentation
 from .providers.llm import LLMChunk, LLMProvider, LLMRequest
 from .telemetry import TurnTimings
 
@@ -114,6 +115,7 @@ class OutputCoordinator:
     def __init__(self, capacity: int = 64, record: Callable[[DeliveryAck], None] | None = None):
         if capacity < 1:
             raise ValueError("capacity must be positive")
+        self.presentation: Presentation | None = None
         self.capacity = capacity
         self.ready = asyncio.Event()
         self._record = record
@@ -180,6 +182,8 @@ class OutputCoordinator:
             self._pending[action.action_id] = _Pending(
                 action.turn_id, action.run_id, action.character_id, len(action.payload.text)
             )
+        if self.presentation:
+            self.presentation.observe(action)
         self._queue.popleft()
         self._forget_if_idle(action.turn_id)
         return action
@@ -194,6 +198,8 @@ class OutputCoordinator:
     async def cancel(self, turn_id: str) -> None:
         if turn_id not in self._sequence:
             return
+        if self.presentation:
+            self.presentation.cancel(turn_id)
         self.finish(turn_id)
         self._queue = deque(a for a in self._queue if a.turn_id != turn_id)
         sequence = self._sequence.pop(turn_id, 0)
@@ -220,6 +226,10 @@ class OutputCoordinator:
     async def interrupt(self) -> None:
         for turn in list(self._sequence):
             await self.cancel(turn)
+        if self.presentation and (
+            self.presentation.frame.segment_id or self.presentation.frame.status == "thinking"
+        ):
+            self.presentation.cancel()
 
     async def ack(self, receipt: DeliveryAck) -> None:
         item = self._pending.get(receipt.action_id)
@@ -237,6 +247,8 @@ class OutputCoordinator:
         receipt = receipt.model_copy(update={"delivered_end": end})
         if self._record:
             self._record(receipt)
+        if self.presentation:
+            self.presentation.receipt(receipt)
         if receipt.status == "segment.started":
             item.confirmed = end
         else:

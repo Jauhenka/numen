@@ -30,6 +30,18 @@ printf 'Кто здесь?\nСлушаю.\n' | numen run --character characters/
 Оракул> Ты просишь ответа. А чем скрепишь своё слово?
 ```
 
+## Show the Oracle
+
+[Watch the 12-second demo](docs/oracle-demo.mp4) or [see the rendered head](docs/oracle.png). With the quickstart environment active, try the public player display.
+
+```sh
+numen run --character characters/oracle --present head --open-screen
+```
+
+Type in the terminal after the browser opens. Press **F** for fullscreen, **1** for the animated mask, **2** for the rigged 3D head or **3** for captions alone. **D** toggles diagnostics. **C** toggles captions. Expression and gaze follow the character. Live mouth motion follows voice playback. Try the [silent animation loop](http://127.0.0.1:8047/?demo=1) while the default server is running to see the entire range without devices.
+
+The [player guide](docs/presentation.md) covers the public-only display, voice and camera options, resolution, offline assets, WebSocket protocol, replay and browser checks. The screen is optional. Add `--present head --open-screen` to either public local model or voice command below to use it.
+
 ## Stream a local model
 
 The default `mock` profile needs no server. The `local` profile connects to an OpenAI-compatible server on the same machine. Use one model at a time. If you already have a GGUF checkpoint and [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md), use them in place. The following example matches the tested Local LLM folder layout. Skip the first block if that server is already running.
@@ -249,6 +261,8 @@ flowchart LR
     J --> K
     K --> H[Terminal or voice adapter]
     H --> L[Delivery receipts]
+    H -.-> M[Public visual observer]
+    M --> N[Browser mask, head or text]
     J -.-> I[Version-checked reflection]
 ```
 
@@ -275,4 +289,4 @@ pytest -q && ruff check .
 
 See [project state](PROJECT_STATE.md) for evidence and limits, the [specification](docs/specs/numen-runtime-spec.en.md) for the design and the [plan](2026-12-18-numen-implementation-plan.en.md) for later increments.
 
-The two packs contain project-authored text and the oracle opening supplied in the specification. No external art, models or voice assets are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, BSD-3-Clause for HTTPX, and Apache-2.0 for pytest-asyncio. The project license and full distribution inventory are pending.
+The two packs contain project-authored text and the oracle opening supplied in the specification. The Oracle GLB is original procedural art. The browser bundle includes [Three.js under MIT](web/THREE-LICENSE.txt). The demo includes a synthetic Piper Dmitri line. No voice or language model weights are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, BSD-3-Clause for HTTPX, and Apache-2.0 for pytest-asyncio. The project license and full distribution inventory are pending.

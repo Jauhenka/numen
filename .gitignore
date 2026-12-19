@@ -18,3 +18,5 @@ dist/
 *.onnx.json
 *.wav
 *.aiff
+
+web/node_modules/

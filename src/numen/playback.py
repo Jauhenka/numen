@@ -49,12 +49,15 @@ class Playback:
         samples = memoryview(pcm).cast("h")
         amplitude = sum(abs(v) for v in samples) / max(1, len(samples))
         self.last_sound = self.runtime.clock()
+        openness = min(1, amplitude / 4000)
+        if screen := self.runtime.output.presentation:
+            screen.level(chunk.turn_id, chunk.segment_id, openness)
         self.mouth.append(
             MouthTiming(
                 turn_id=chunk.turn_id,
                 segment_id=chunk.segment_id,
                 at_s=self.last_sound,
-                openness=min(1, amplitude / 4000),
+                openness=openness,
             )
         )
 
@@ -66,7 +69,7 @@ class Playback:
                 if action.type == "speech.segment":
                     await self._deliver(action)
                 # Cancellation is handled through the same coordinator's revocation
-                # signal while playback is blocked. This owner has no visual adapter.
+                # signal while playback is blocked.
             self.idle.set()
 
     async def _deliver(self, action: ActionEnvelope):

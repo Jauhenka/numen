@@ -1,6 +1,42 @@
 # Numen project state
 
-**Task 6 · Consent-scoped vision and social identity** on `numen-task-6`. Task 7 has not started. See the [camera and identity guide](docs/vision.md) for setup, demo, commands, privacy and measurement protocol.
+**Task 7 · Replaceable realtime embodiments** on `numen-task-7`. [Player guide](docs/presentation.md) · [12-second demo](docs/oracle-demo.mp4) · [Oracle still](docs/oracle.png). Task 8 has not started.
+
+## Implemented through Task 7
+
+- `numen run --character characters/oracle --present head --open-screen` starts the browser player alongside the terminal. Use `face` for the lightweight mask and `terminal` for a text-only screen. Keys 1, 2 and 3 switch views without touching the character, memory or current playback. F enters fullscreen, C toggles captions and D toggles diagnostics. The display is opt-in. Audio-only remains available without the web dependencies or a renderer.
+- The new observer projects normalized attention, expression, idle and speaking state, delivery-confirmed terminal captions and playback-clock mouth openness. Reconnects start silent. Stop and disconnect reset the mouth. The original locally bundled Three.js GLB has named shape keys and articulated eyes. Its source, mapping, dependencies and regeneration steps are in the guide.
+- Cognitive turns still use LangGraph. The CLI owns a loopback FastAPI server outside the graph. Browser clients are read-only and never own audio. A versioned handshake, per-run capability, strict host and origin, fixed file list, public audience checks and one queued frame per subscriber keep the display separate from the operator and private inputs. No pack-selected web resources or model weights in the distribution.
+
+## Decisions and current limitations
+
+1. The player uses the editable source checkout, including `web/` and the stock asset under `characters/oracle`. Both fixture packs can use this head. Per-pack artist assets and packaged distribution remain future work. No Unity or separate media service. Use trusted local browsers and keep the printed capability private. Reopening a session requires its new URL.
+2. Live lip sync uses amplitude from the playback owner. It approximates jaw motion without phoneme recognition. Text-only responses intentionally keep the mouth closed. Captions are rolling phrases, with up to 240 characters for adjacent text. Slow viewers can miss transitions. WebGL startup failure selects the lightweight mask. Live graphics context loss may require reload.
+3. The recording uses scripted poses and an offline Piper Dmitri phrase. No physical capture. Display scanout, audible sync, live camera gaze, combined Qwen / voice / camera / display load, long-run behavior, other browsers and the full acceptance benchmarks remain pending.
+
+## Task 7 verification
+
+Development Mac, M1 Max 64 GiB, Python 3.12.14. Baseline `5dabc58` passed 228 tests with 12 opt-in skips. First tests failed on the missing presentation module and later on absent player routes, GLB, CLI flags and frame seeking. Additional red tests reproduced dropped multi-sentence captions and access via a verified Python audience.
+
+| Check | Observed result |
+| --- | --- |
+| `pytest -q tests/integration/test_presentation_contract.py` | 15 passed |
+| `pytest -q` and Ruff lint and format | 243 passed, 15 opt-in skips. Both Ruff checks clean. |
+| Playwright 1.66.1, WebKit 27.2, 960 × 720 | Three passes covering both fixture packs, all three displays, silent reload, simulated output, interruption, switching and deterministic poses. Visually checked the 1000 × 820 renders. |
+| Existing Local LLM Qwen4-35B-A3B-Heretic-Q6_K, llama.cpp Metal, context 16384, Piper Dmitri and Denis | Two short public Russian turns through WebKit. The 3D Oracle showed mouth activity then a cancelled segment. The simple radio operator mask showed mouth activity then a completed segment. Both returned to idle with zero mouth opening. In-memory sink with 20 ms blocks. No model download or audio devices. |
+| Scripted 3D loop, headless WebKit, 1000 × 820, two seconds warmup, twelve seconds sampling | Initial 22.16 FPS with relative callback cutoff. Fixed 30 Hz deadline schedule yielded 359 intervals over 11.967 s, 30.00 FPS rounded, median 33 ms, P95 35 ms, maximum 38 ms. WebGL clear call timestamps only. Single run without model, voice or camera. |
+| Recorded clip | FFmpeg decoded all 360 H.264 frames and mono AAC over 12 seconds. |
+
+## Continue development
+
+1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and [implementation plan](2026-12-18-numen-implementation-plan.en.md). Run `uv sync --locked --extra test`, adding `--extra audio --extra vision` to retain local device support. Activate `.venv`. Run `pytest -q`, `ruff check .` and `ruff format --check src tests`. Follow the guide for optional WebKit checks.
+2. Start Task 8 only when requested. Write the GM control and permission tests first. Keep operator commands separate from the public display. Retain one playback owner, immediate interruption, consent boundaries, durable receipts, offline operation and synthetic defaults.
+3. Task 9 covers evaluation, release licensing and field validation. Preserve the existing Local LLM assets outside Git. Update this file and commit each verified increment.
+
+## Historical Task 6 record
+
+
+**Task 6 · Consent-scoped vision and social identity** on `numen-task-6`. See the [camera and identity guide](docs/vision.md) for setup, demo, commands, privacy and measurement protocol.
 
 ## Implemented through Task 6
 
@@ -33,12 +69,6 @@ Additional red-to-green tests caught check-in access after game end, out-of-orde
 Review regressions first reproduced an in-progress enrollment surviving withdrawal, feature extraction after consent expiry and identity writes joining an unrelated model transaction. The camera worker now checks permission on the event loop immediately before embedding. Saving checks the original enrollment token and game maintenance version again under the writer reservation. End, reset or revocation invalidates an older ceremony. Conflicting writes fail busy. A separate synthetic threaded capture completed three enrollment samples, two verification votes and both device releases.
 
 Other tests reproduced stale attribution after revocation, a healthy camera timing out when a consumer was slow, mixed known and unknown listeners bypassing clarification, an interrupted consent prompt returning success and camera-off commands being ignored in automatic voice modes. The fixes pass. Fresh-install checks used a Git archive and the local offline cache. The base environment ran the mock suite without OpenCV or speech packages. Both characters validated, all seven replay steps matched expectations, and enabling both extras passed the four CPU voice checks and one CPU vision check. No live camera was opened.
-
-## Continue development
-
-1. Read this file, the [specification](docs/specs/numen-runtime-spec.en.md) and [implementation plan](2026-12-18-numen-implementation-plan.en.md). Sync the locked test environment, activate `.venv` and run the full deterministic suite and Ruff. Add `--extra audio --extra vision` to retain installed local devices. Keep physical checks opt-in.
-2. Start Task 7 only when requested. Write the presentation tests first. Preserve consent separation, public anonymous voice, cancellable delivery, ephemeral geometry and character independence. Keep the existing local model assets outside Git.
-3. Task 8 covers organizer controls and game actions. Task 9 covers evaluation, licensing and field validation. Update this file and commit each verified slice.
 
 ## Historical Task 5 record
 

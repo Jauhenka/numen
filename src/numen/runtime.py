@@ -383,6 +383,8 @@ class Runtime:
             raise ValueError("event outside runtime scope")
         await self.refresh_privacy()
         audience = audience.model_copy(deep=True) if audience else Audience()
+        if self.output.presentation and not audience.unknown_present:
+            raise ValueError("player displays require a public audience")
         pending = self._scene.pending
         if existing := pending.get(event.event_id):
             # A retry joins the original outcome, including failure. Changed
@@ -425,6 +427,12 @@ class Runtime:
                     raise BufferError("drain Runtime.actions() before sending another event")
 
                 turn_id = self.output.begin(self._run_id)
+                if (
+                    self.output.presentation
+                    and event.type in {"text.input", "speech.final"}
+                    and event.payload.addressed
+                ):
+                    self.output.presentation.thinking(turn_id)
                 proposals: list[str] = []
 
                 async def publish(segment: SpeechSegment):
@@ -549,6 +557,8 @@ class Runtime:
                     self._results[event.event_id] = result
 
             self.state = self._scene.live = updated
+            if current and self.output.presentation:
+                self.output.presentation.update_state(updated)
             # Another onset can arrive while the graph is running.
             if (
                 event.type in {"speech.ended", "speech.final"}
