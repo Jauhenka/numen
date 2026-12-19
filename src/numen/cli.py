@@ -322,9 +322,14 @@ def main() -> int:
             if args.command == "run" and args.faction and not args.player:
                 parser.error("--faction requires --player")
             if args.command == "run":
-                if args.recognize_arrivals and (args.camera != "on" or not args.db):
-                    parser.error("--recognize-arrivals requires --camera on and --db")
-                if args.recognize_arrivals and not sys.stdin.isatty():
+                matching = args.recognize_arrivals or args.introductions
+                if matching and (args.camera != "on" or not args.db):
+                    parser.error("automatic recognition requires --camera on and --db")
+                if args.introductions and args.input == "voice" and args.voice_mode != "ptt":
+                    parser.error("introductions require --voice-mode ptt for a solo visitor")
+                if args.introductions and not 1 <= args.introduction_minutes <= 1440:
+                    parser.error("choose 1–1440 minutes")
+                if matching and not sys.stdin.isatty():
                     parser.error("automatic matching requires interactive confirmation")
                 if args.open_screen and not args.present:
                     parser.error("--open-screen requires --present")

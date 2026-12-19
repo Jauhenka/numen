@@ -422,11 +422,24 @@ class MemoryRepository:
                 templates BLOB NOT NULL, PRIMARY KEY(session, player)
             )""")
             columns = self._db.execute("PRAGMA identity.table_info(enrollments)")
-            if "arrival_name" not in {row[1] for row in columns}:
+            fields = {row[1] for row in columns}
+            if "arrival_name" not in fields:
                 # Existing check-in consent never implies opt-in to live comparisons.
                 self._db.execute(
                     "ALTER TABLE identity.enrollments ADD COLUMN arrival_name TEXT"
                 )
+            if "dialogue" not in fields:
+                self._db.execute(
+                    "ALTER TABLE identity.enrollments ADD COLUMN dialogue INTEGER NOT NULL DEFAULT 0"
+                )
+            self._db.execute("""CREATE TABLE IF NOT EXISTS identity.dialogue(
+                session TEXT, character TEXT, token TEXT, source TEXT, role TEXT, text TEXT,
+                UNIQUE(session, character, token, source)
+            )""")
+            self._db.execute("""CREATE TRIGGER IF NOT EXISTS identity.erase_dialogue
+                AFTER DELETE ON enrollments BEGIN
+                DELETE FROM dialogue WHERE session=old.session AND token=old.token;
+                END""")
             self._attached = True
         return self._db
 

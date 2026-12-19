@@ -11,6 +11,7 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from .identity import ArrivalMatcher, ArrivalName, ConsentRecord, IdentityStore, check_in
+from .introductions import Introductions
 from .memory import MemoryRepository, MemoryScope
 from .providers.vision import Camera, Device
 
@@ -28,6 +29,17 @@ def add_commands(commands, run):
         "--recognize-arrivals",
         action="store_true",
         help="match consenting solo arrivals in a controlled game area",
+    )
+    run.add_argument(
+        "--introductions",
+        action="store_true",
+        help="ask for public names and remember consenting solo visitors in this game",
+    )
+    run.add_argument(
+        "--introduction-minutes",
+        type=int,
+        default=120,
+        help="fixed lifetime from introduction, 1–1440 minutes",
     )
     run.add_argument("--vision-models", type=Path, default=Path(".tools/vision"))
     identity = commands.add_parser("identity", help="attended local face check-in")
@@ -173,9 +185,17 @@ async def camera_session(runtime, args):
         yield
         return
     arrivals = None
-    if args.recognize_arrivals:
+    introductions = getattr(args, "introductions", False)
+    if args.recognize_arrivals or introductions:
         if not sys.stdin.isatty() or runtime.memory is None:
             raise ValueError("arrival matching requires interactive consent and local storage")
+        if introductions:
+            print(
+                f"One visitor at a time. Before entry, explain local face comparison and the anonymous alternative. "
+                f"Giving a game name saves a face template and public dialogue for {args.introduction_minutes} minutes "
+                "or until game end. Conversations can be recalled aloud. Only this visitor may type or use push-to-talk.",
+                file=sys.stderr,
+            )
         print(
             "Automatic face matching and public greetings. Keep the area closed to bystanders. "
             "Confirm everyone who can enter has opted in. Use /camera-off if that changes.",
@@ -187,12 +207,21 @@ async def camera_session(runtime, args):
             confirmed = False
         if not confirmed:
             raise ValueError("declined, camera off")
-        arrivals = ArrivalMatcher(
-            IdentityStore(runtime.memory),
-            args.session,
-            confirmed=True,
-            notify=lambda msg: print(msg, file=sys.stderr),
-        )
+        store = IdentityStore(runtime.memory)
+
+        def notify(message):
+            print(message, file=sys.stderr)
+
+        if introductions:
+            arrivals = Introductions(
+                store,
+                args.session,
+                confirmed=True,
+                notify=notify,
+                minutes=args.introduction_minutes,
+            )
+        else:
+            arrivals = ArrivalMatcher(store, args.session, confirmed=True, notify=notify)
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     provider = Camera(

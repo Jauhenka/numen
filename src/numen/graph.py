@@ -79,8 +79,10 @@ def _messages(
         character_id=event.character_id,
         subject_id=audience.speaker_id,
     )
-    context.buffered = bool(context.recent or event.payload.remember)
+    context.buffered |= bool(context.recent or event.payload.remember)
     items = []
+    if context.dialogue and context.arrival_name:
+        items.append({"kind": "public_game_name", "text": context.arrival_name})
     if memory is not None:
         for item in memory.retrieve(scope, query, audience, 8):
             context.buffered |= item.visibility != "public"
@@ -104,14 +106,26 @@ def _messages(
     for text in context.recent:
         items.append({"kind": "recent_player_dialogue", "text": text})
 
-    # Use complete JSON entries. A local model tokenizer will refine this character budget.
-    budget = min(6144, 12288 - len(system.content) - len(query))
+    # Leave room for the system message and question in the local UTF-8 prompt.
+    budget = min(6144, 8192 - len(system.content.encode()) - len(query.encode()))
     lines = []
     for item in items:
         line = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-        if len(line) + 1 <= budget:
+        if len(line.encode()) + 1 <= budget:
             lines.append(line)
-            budget -= len(line) + 1
+            budget -= len(line.encode()) + 1
+    if context.dialogue:
+        history = []
+        for role, text in reversed(context.dialogue):
+            line = json.dumps(
+                {"kind": "prior_public_dialogue", "role": role, "text": text},
+                ensure_ascii=False,
+            )
+            if len(line.encode()) + 1 > budget:
+                continue
+            history.append(line)
+            budget -= len(line.encode()) + 1
+        lines.extend(reversed(history))
     messages = [system]
     if lines:
         messages.append(Message(role="user", content="\n".join(lines)))
@@ -143,11 +157,24 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
         context.proactive = (
             can_speak
             and not context.preempted
-            and should_initiate(current, context.event, context.now)
+            and not context.awaiting_match
+            and should_initiate(
+                current, context.event, context.now, introduction=bool(context.introduction)
+            )
         )
         return {"generate_reply": can_speak and (state["addressed"] or context.proactive)}
 
     async def generate(state: TurnState, context: TurnContext) -> TurnState:
+        if context.introduction:
+            context.buffered = context.valid = True
+            context.reply.buffer = [
+                SpeechSegment(
+                    voice_id=definition.presentation.voice_id,
+                    text=context.introduction,
+                    emotion="curiosity" if context.proactive else "joy",
+                )
+            ]
+            return {}
         if context.proactive and context.arrival_name:
             # The public alias is approved for this line only. No model call,
             # speaker attribution, lore retrieval or private memory access.

@@ -116,7 +116,7 @@ Press Return to start speaking and again to release. Try “Кто ты?” Pres
 | `ptt` | Return toggles transmission in a terminal. The microphone stays open. Only pressed frames and a silent endpoint reach recognition. |
 | `duplex` | Experimental hands-free interruption. Compare microphone frames to recent output. Use headphones. Reflections can cause false interruptions and matching speech may be suppressed. |
 
-The CLI treats speech as public. A shared microphone cannot verify identity. `--player` and `--faction` apply to typed input only. Overlapping speakers require human clarification. There is no audio recording or transcript log. Use fictional dialogue. Avoid capture without consent. The CLI reports rejected responses immediately without displaying the text. If a device, speech backend or model fails, voice mode closes and the CLI offers typed fallback. It retains the current model profile. `--timings` prints the last turn's model and segment times on exit. It does not measure audible delay.
+The CLI treats speech as public. A shared microphone cannot verify identity. `--player` and `--faction` apply to typed input only. Overlapping speakers require human clarification. There is no raw audio recording. The optional introductions mode stores opted-in game dialogue. Use fictional dialogue. Avoid capture without consent. The CLI reports rejected responses immediately without displaying the text. If a device, speech backend or model fails, voice mode closes and the CLI offers typed fallback. It retains the current model profile. `--timings` prints the last turn's model and segment times on exit. It does not measure audible delay.
 
 ### Provision audio on a fresh checkout
 
@@ -160,6 +160,8 @@ An embedded session defaults to an unknown audience. A change of listeners or an
 ## Camera and player identity
 
 The camera and recognition are both off by default. See the [setup, consent and privacy guide](docs/vision.md) for anonymous gaze, manual ID, opt-in enrollment, check-in, revocation and camera shutdown. Always obtain permission before opening a camera. Ordinary camera tracking never compares faces. A match alone cannot authorize private speech.
+
+For the simplest solo experience, [let the Oracle ask a visitor’s name](docs/vision.md#introduce-yourself-to-the-oracle). The [Mac launcher](scripts/Numen-Introductions.command) resumes the same game with local Qwen, voice, camera and 3D display. After an informed opt-in at entry, giving a name lets the Oracle remember the visitor and public conversation across restarts. The default lifetime is two hours from introduction or until [game end](scripts/End-Oracle-Game.command), whichever comes first. Only the current visitor may use the input.
 
 For a controlled game area where everyone opts in, [automatic recognition on arrival](docs/vision.md#automatic-recognition-on-arrival) lets the Oracle greet a returning player by a public game name. Enroll each person with `--arrival-name`, then enable `--recognize-arrivals` with the same game database and session. Older check-in permissions stay separate. The pack field `persona.return_greeting` takes a line with one literal `{name}` placeholder. Public greetings respect the existing arrival delay, interruption rules and cooldown.
 

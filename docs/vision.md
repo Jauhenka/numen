@@ -66,6 +66,51 @@ Each command requires the participant to type `I CONSENT` on an interactive term
 
 [IdentityStore](../src/numen/identity.py) accepts time-limited game and player consent. Check-in waits for three stable, high-confidence detections and spaces samples by at least 0.5 s. Multiple faces abort. A lost or displaced face after sampling also aborts. Matching compares normalized vectors by maximum cosine per player. Initial settings require 0.55 similarity, a 0.10 lead over the next player, and two consistent votes 0.25–2 s apart on one track. These settings are uncalibrated. There is no liveness or spoof detection. A miss or tie grants nothing. Use manual identification when uncertain.
 
+## Introduce yourself to the Oracle
+
+This option replaces the separate check-in ceremony for a controlled, one-visitor-at-a-time game. The operator confirms the room setup once at launch. Players answer the character directly. Existing check-in and arrival-only grants do **not** enable dialogue storage.
+
+Before anyone enters, explain how this room works and offer a route to play anonymously outside the matching area. For example, post this notice at the entrance.
+
+> This room uses a camera to compare faces locally during play. Giving the Oracle a game name saves a face template, your game name and our conversation for up to two hours or until the game ends, whichever comes first. The Oracle may speak or display those words again. Recognition can be wrong. Please use fictional details. No audio or images are recorded. Ask the organizer to forget you or to play without the camera.
+
+Update the duration if you change it. Use this mode only where everyone entering has knowingly opted in to comparison. A camera cannot establish permission. It can sample a bystander. Stop capture if the room becomes uncontrolled. A refusal to give a name means no new enrollment. Temporary comparisons continue in this room while the camera is on.
+
+### Play on this Mac
+
+With the audio, vision and presentation extras and local models provisioned, open [Numen-Introductions.command](../scripts/Numen-Introductions.command). It starts the existing llama.cpp server and opens the 3D avatar after confirmation. Stop the previous demo first. Defaults use the [local model layout](../README.md#stream-a-local-model). Override `NUMEN_LLM_HOME` or `NUMEN_GGUF` if needed.
+
+1. The organizer types `ALL OPTED IN` once for that run. Keep other people away from the camera and microphone. Only the current visitor should use the input.
+2. Enter alone and face the camera. Wait for the Oracle to finish asking your name. Press Return in Terminal, say “Меня зовут Луна” or your chosen game name, and press Return again. Keep facing the camera for another two seconds. A name can also be typed in text mode.
+3. If the Oracle repeats the name, the introduction succeeded. Talk using Return to start and finish each utterance. Say “Нет, спасибо” instead of a name for anonymous conversation. An unclear answer can be declined. Leave the camera view completely before another visitor approaches.
+4. Use `/camera-off` to disable capture, Ctrl-C to stop the runtime, and the same launcher to resume the game. Expiration continues while stopped. [End-Oracle-Game.command](../scripts/End-Oracle-Game.command) asks for `END GAME`, then clears the game's enrollment and introduction dialogue. Stop the runtime first.
+
+The launchers use session `mirror` in `~/Library/Application Support/Numen/Oracle/game.sqlite`. Set `NUMEN_GAME_DIR` for a different private folder. Do not reuse an active game for a different group. The earlier demo's temporary game and its grants stay separate.
+
+### Run from the CLI
+
+Use the same database and session on restart. No roster is required at startup. This example runs a typed mock with camera tracking. The mock's scripted responses do not demonstrate free-form recall. Add the local model flags and `--input voice --voice-mode ptt` for spoken play. Continuous microphone modes are excluded from introductions.
+
+```sh
+mkdir -p "$HOME/Library/Application Support/Numen/Oracle"
+DB="$HOME/Library/Application Support/Numen/Oracle/game.sqlite"
+numen run --character characters/oracle --db "$DB" --session mirror \
+  --camera on --introductions --present head --open-screen
+# After stopping play, withdraw one enrollment with the ID printed at introduction
+numen identity revoke --db "$DB" --session mirror --player "$PLAYER_ID"
+# Or end this game
+numen identity end --db "$DB" --session mirror
+```
+
+### What gets remembered
+
+- The game requires a stable solo visit and a completed question. The next clear name within 30 seconds can start enrollment. The local parser accepts a single game name with an optional internal hyphen or a short Russian or English introduction. It rejects common refusals, questions and commands. It is a heuristic. Speech recognition errors or a name-like word can still result in an unwanted name. Use the printed player ID to revoke it. Matching names never merge players.
+- The camera collects three fresh, mutually consistent face samples after the answer. No pre-answer probe is retained for registration. Losing the track, ambiguous votes, a second face, interruption or game maintenance can cancel the attempt. A new solo encounter can get an introduction question during the usual greeting cooldown. Recognized greetings keep the pack's cooldown.
+- The protected local identity sidecar stores each enrolled visitor's public game conversation separately by character and enrollment. It includes the question, the accepted name response, subsequent submitted dialogue and confirmed character output. Failed or undelivered audio is not assumed to have been heard. Context is used only in this mode during an eligible visit. The prompt includes recent and lexically relevant older lines within a byte budget. It does not contain the face template or enrollment token. No private or faction authorization follows from being recognized.
+- The operator must ensure that only the current visitor can use push-to-talk or typed input. Continuity checks cannot distinguish an off-camera speaker. The screen and speaker are public. Keep secrets out of these exchanges.
+- `--introduction-minutes` sets a fixed lifetime of 1–1440 minutes from introduction, default 120. Restarting or speaking does not renew it. Expiration blocks access immediately on recheck. The running introduction monitor or the next identity-store access purges expired records. No process runs while Numen is closed. Changes to existing permissions can disarm recognition until the next launch. End, reset, replacement and revocation clear linked dialogue. Backups, previously heard speech and external recordings remain outside this process. Keep the private directory out of backups and sync. The ordinary game export omits this sidecar.
+
+
 ## Automatic recognition on arrival
 
 Use this only in a closed, attended area where **everyone who can enter has explicitly opted in**. The system cannot tell who has consented just by detecting a face. It will temporarily process any suitable solo face within view. Keep bystanders out. If consent is uncertain, disable the camera with `/camera-off` immediately. Use anonymous or manual play instead. No live comparison runs with `--camera on` alone.
@@ -99,7 +144,7 @@ numen identity end --db "$DB" --session winter
 numen identity revoke --db "$DB" --session winter --player p1
 ```
 
-- Run `identity end` at game end. This deletes all templates in that game and preserves fictional records. Exiting a character allows another visit in the same game. Consent also expires after the specified interval (default 120 minutes, range 1–1440). Expired rows are ineligible and removed on the next identity-store access. There is no background janitor.
+- Run `identity end` at game end. This deletes all templates and their linked introduction dialogue in that game. Separately authored fictional records remain. Exiting a character allows another visit in the same game. Consent also expires after the specified interval (default 120 minutes, range 1–1440). Expired rows are ineligible and removed on the next identity-store access. There is no background janitor.
 - Use `identity revoke` on withdrawal. It also removes tagged memories and relationships across the game's characters and clears game checkpoints. `session delete-subject` does the same. `session reset` or `session delete` clears the whole game including enrollment. Stop active play first. A conflicting SQLite writer can cause a busy error. Retry after it finishes and verify completion.
 - The `.identity.sqlite` sidecar is separate, local, owner-only (0600 on POSIX) and unencrypted. Protect the directory, the account and the disk. Exclude it from sync and backups. Session export omits templates. No raw camera recordings, embeddings in diagnostics or cross-game searches. Deletion cannot recall prior exports, backups, already delivered speech or untagged mentions in arbitrary fiction.
 

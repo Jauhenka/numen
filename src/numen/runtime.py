@@ -29,6 +29,7 @@ from .contracts import (
 )
 from .graph import GraphDeps, build_graph
 from .identity import ArrivalMatcher
+from .introductions import Introductions
 from .memory import MemoryRecord, MemoryRepository, MemoryScope
 from .output import OutputCoordinator, ReplyStream
 from .policy import Audience, Policy
@@ -165,6 +166,8 @@ class Runtime:
             GraphDeps(character, llm, self.last_node_ms, memory, checkpointer)
         )
         self._voice_id = character.presentation.voice_id
+        self._language = character.language
+        self._voice_visit = None
         self._writer = _Writer()
         self._scene = _Scene()
         if memory:
@@ -173,12 +176,7 @@ class Runtime:
             self._scene = _scenes.setdefault((*key, self.thread_id), self._scene)
         self._lock = self._writer.lock
         self._results: dict[str, TurnResult] = {}
-        self.output = OutputCoordinator(
-            capacity,
-            (lambda ack: (self._writer.generating or memory).acknowledge(self.scope, ack))
-            if memory
-            else None,
-        )
+        self.output = OutputCoordinator(capacity, self._acknowledge if memory else None)
         self._scene.outputs.add(self.output)
         self.timings = TurnTimings()
         self._recent: deque[str] = deque(maxlen=4)
@@ -195,6 +193,22 @@ class Runtime:
         self._camera_reader: asyncio.Task | None = None
         self._camera_done = asyncio.Event()
 
+    def _acknowledge(self, ack):
+        if isinstance(self._arrivals, Introductions):
+            self._arrivals.delivered(ack, self.clock(), self.scope.character_id)
+        (self._writer.generating or self.memory).acknowledge(self.scope, ack)
+
+    def _solo_visit(self):
+        if (
+            self._arrivals
+            and self.camera_status == "active"
+            and len(self.state.tracks) == 1
+            and not self.state.overflow
+            and self.state.attention.track_id is not None
+        ):
+            return self._arrivals.visit(self.clock())
+        return None
+
     async def disable_camera(self) -> None:
         """Stop accepting observations before waiting for cognitive cleanup."""
         if self._camera_reader is not None:
@@ -204,6 +218,8 @@ class Runtime:
 
     async def check_arrival(self):
         """Withdraw a named greeting if its visit, consent or camera is gone."""
+        if isinstance(self._arrivals, Introductions):
+            self._arrivals.expire()
         if not self._named_greeting:
             return
         turn, visit = self._named_greeting
@@ -447,6 +463,7 @@ class Runtime:
             # also invalidate recognition that has yet to start.
             if event.type == "speech.started":
                 self._scene.onset = (event.event_id, version[1])
+                self._voice_visit = (event.event_id, self._solo_visit())
             async with self._lock:
                 result = await self._turn(event, audience, version)
             outcome.set_result(result)
@@ -463,6 +480,36 @@ class Runtime:
     ) -> TurnResult:
         self._scene.check_display_audience(audience)
         turn_id = None
+        live = self._arrivals if isinstance(self._arrivals, Introductions) else None
+        input_line = isinstance(event.payload, TextInput) and event.payload.addressed
+        solo = self._solo_visit() if live and input_line and audience == Audience() else None
+        if event.type == "speech.final":
+            onset = self._scene.onset
+            if not onset or self._voice_visit != (onset[0], solo):
+                solo = None
+
+        def current_visit():
+            return (
+                version == (self._scene.version, self._scene.interrupt)
+                and self._arrivals is live
+            )
+
+        introduction = None
+        if (
+            solo
+            and not solo[1]
+            and not self.state.paused
+            and "speak" in self._behavior.affordances
+        ):
+            answer = await live.answer(
+                event.payload.text,
+                self.clock,
+                current_visit,
+                self.scope.character_id,
+                self._language,
+            )
+            if answer:
+                introduction, solo = answer
         try:
             with self.memory.transaction() if self.memory else nullcontext():
                 await self._refresh()
@@ -522,15 +569,29 @@ class Runtime:
                 recent = tuple(self._recent) if not audience.unknown_present else ()
                 reply = ReplyStream(self._voice_id, publish, self.clock, self._scene.workers)
                 self.timings = reply.timings
-                visit = None
+                visit = self._solo_visit() if event.type == "tick" else None
+                if visit and not visit[1] and live:
+                    introduction = live.question(self._language)
+                dialogue = ()
+                token = None
                 if (
-                    self._arrivals
-                    and event.type == "tick"
-                    and len(self.state.tracks) == 1
-                    and not self.state.overflow
-                    and self.camera_status == "active"
+                    solo
+                    and solo[1]
+                    and current_visit()
+                    and self._solo_visit() == solo
+                    and not self.state.paused
                 ):
-                    visit = self._arrivals.visit(self.clock())
+                    token = live.token()
+                    if token:
+                        dialogue = tuple(
+                            live.store.dialogue(
+                                live.session,
+                                self.scope.character_id,
+                                token,
+                                query=event.payload.text,
+                            )
+                        )
+                        visit = solo
                 context = TurnContext(
                     event,
                     audience,
@@ -540,6 +601,10 @@ class Runtime:
                     recent,
                     listeners=listeners,
                     arrival_name=visit[1] if visit else None,
+                    introduction=introduction,
+                    awaiting_match=live is not None and visit is None,
+                    dialogue=dialogue,
+                    buffered=bool(token),
                 )
                 if version != (self._scene.version, self._scene.interrupt):
                     context.preempted = True
@@ -559,6 +624,19 @@ class Runtime:
                     self._scene.active = None
                 updated = context.character
                 current = version == (self._scene.version, self._scene.interrupt)
+                if token:
+                    if not current or self._solo_visit() != solo or live.token() != token:
+                        current = False
+                        await self.output.cancel(turn_id)
+                    else:
+                        live.store.append_line(
+                            live.session,
+                            self.scope.character_id,
+                            token,
+                            event.event_id,
+                            "player",
+                            event.payload.text,
+                        )
                 if updated.status == "rejected":
                     await self.output.cancel(turn_id)
                 cues = []
@@ -624,7 +702,7 @@ class Runtime:
             ):
                 self._scene.onset = None
             self._scene.privacy_version = self._privacy_version
-            if current and context.proactive and context.valid and visit:
+            if current and (context.proactive or token) and context.valid and visit:
                 self._named_greeting = (turn_id, visit)
             for action in cues:
                 await self.output.submit(action)
@@ -724,4 +802,13 @@ class Runtime:
             action = self.output.pop()
             if action is None:
                 return
+            if (
+                isinstance(self._arrivals, Introductions)
+                and self._named_greeting
+                and action.turn_id == self._named_greeting[0]
+                and action.type == "speech.segment"
+            ):
+                self._arrivals.sending(
+                    action, self._named_greeting[1], self.output.cancellation(action)
+                )
             yield action

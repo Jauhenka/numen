@@ -1,5 +1,26 @@
 # Numen project state
 
+**Task 7 follow-up · Conversational introductions and game-scoped recall** on `numen-introductions`. [Setup, entry notice and privacy](docs/vision.md#introduce-yourself-to-the-oracle) · [Start or resume on macOS](scripts/Numen-Introductions.command) · [End the game](scripts/End-Oracle-Game.command). Task 8 remains pending.
+
+## Implemented and decisions
+
+- Optional `--introductions` uses a stable solo visit in an attended, informed, opt-in area. One organizer confirmation per launch. The Oracle asks an unknown visitor's name in play. A clear answer after completed delivery can register three fresh consistent probes. No manual player ID or typed participant consent phrase in this mode. Declining leaves the visitor anonymous. Older check-in and greeting permissions never inherit permission to retain conversations.
+- A new visitor can receive this question during the normal greeting cooldown. Previously recognized players retain the cooldown. The mode uses the existing local OpenCV worker, LangGraph, delivery receipts and replaceable voice/display adapters. Offers are valid for 30 seconds. New names never merge with an existing alias. The shared microphone cannot verify a speaker. Use only the current solo visitor's push-to-talk or typed input. Recognition never grants faction or private access.
+- Public conversation text is linked to a game, character and enrollment in the protected identity sidecar. Only acknowledged output is saved. The model sees the game name and a budgeted selection of recent and relevant older lines. No raw media, embeddings or dialogue in graph checkpoints. `identity end`, withdrawal, reset or replacement deletes linked conversations. The default 120 minutes from introduction can be changed with `--introduction-minutes`. Exiting and restarting play preserves unexpired permission and context. Expiration is checked on access and active monitoring. Inactive files are purged on next identity-store access.
+
+## Verification and limitations
+
+- TDD started from missing `numen.introductions`. Regression tests reproduced a greeting racing the second vote, a stopped question accepting a late receipt, a new visitor receiving the last visitor's name answer, expired dialogue remaining in an active game and an oversized Cyrillic context. `pytest -q tests/integration/test_introductions.py` passed 45 cases. `pytest -q` passed 313 with 15 opt-in skips. Ruff checks and formatting passed.
+- A temporary game used synthetic face vectors and final transcripts, actual local Qwen4 35B and Piper Dmitri, the presentation observer and an in-memory sink. Луна mentioned a blue sapphire. A fresh runtime reopened the game and answered “Сапфир.” The game-end operation cleared the dialogue table. One scripted smoke test only. The Mac launcher declined device startup using a temporary game. A separate temporary database confirmed that cancelling End Game retained both rows and confirming removed both. No real face enrollment or hardware performance claim.
+- Remaining limits include recognition and transcription errors, false acceptance of a name-like word, rejecting unusual names, delayed camera frames, shared-room attribution, no liveness checks, public repetition of game dialogue and local unencrypted files. The full transcript is retained for eligible turns. Prompt selection and model recall are approximate. No real-world accuracy or latency validation for this mode yet.
+
+## Continue development
+
+Read the [specification](docs/specs/numen-runtime-spec.en.md), [plan](2026-12-18-numen-implementation-plan.en.md) and [vision guide](docs/vision.md). Use `uv sync --locked --extra test --extra audio --extra vision`, activate `.venv`, then run `pytest -q`, `ruff check .` and `ruff format --check src tests`. Keep live media tests opt-in. Task 8 covers organizer controls and authorized game actions. Task 9 covers field verification and release documentation.
+
+## Historical automatic-recognition record
+
+
 **Task 7 follow-up · Automatic, consent-scoped arrival recognition** on `numen-arrival-recognition`. See [automatic recognition on arrival](docs/vision.md#automatic-recognition-on-arrival) for commands and consent. Task 8 has not started.
 
 ## What changed

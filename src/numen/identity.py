@@ -1,6 +1,7 @@
 """Protected, game-local enrollment. Check-in and automatic arrival matching have distinct grants."""
 
 import asyncio
+import heapq
 import json
 import math
 import sqlite3
@@ -12,6 +13,7 @@ from uuid import uuid4
 from pydantic import AwareDatetime, Field, StrictBool, field_validator
 
 from .contracts import Identifier, Record, SchemaVersion
+from .knowledge import words
 from .memory import MemoryRepository
 
 ArrivalName = Annotated[str, Field(max_length=32, pattern=r"^\p{L}+(-\p{L}+)?$")]
@@ -24,6 +26,7 @@ class ConsentRecord(Record):
     purpose: Literal["game.face_check_in"] = "game.face_check_in"
     # An explicit additional grant for live matching and public spoken greetings.
     arrival_name: ArrivalName | None = None
+    dialogue: StrictBool = False
     granted: StrictBool
     granted_at: AwareDatetime
     expires_at: AwareDatetime
@@ -149,8 +152,16 @@ class IdentityStore:
             or len({(t.track_id, len(t.values)) for t in templates}) != 1
         ):
             raise ValueError("expected samples from one check-in")
+        if consent.dialogue and not consent.arrival_name:
+            raise ValueError("dialogue consent requires a public name")
         self.db.execute(
-            "INSERT OR REPLACE INTO identity.enrollments (session,player,token,granted,expires,templates,arrival_name) VALUES (?,?,?,?,?,?,?)",
+            "DELETE FROM identity.enrollments WHERE session=? AND player=?",
+            (session_id, player_id),
+        )
+        self.db.execute(
+            """INSERT INTO identity.enrollments
+            (session,player,token,granted,expires,templates,arrival_name,dialogue)
+            VALUES (?,?,?,?,?,?,?,?)""",
             (
                 session_id,
                 player_id,
@@ -159,9 +170,52 @@ class IdentityStore:
                 consent.expires_at.timestamp(),
                 json.dumps([t.values for t in templates]).encode(),
                 consent.arrival_name,
+                consent.dialogue,
             ),
         )
         self.matcher.reset()
+
+    def allows_dialogue(self, session, token):
+        now = self.repository.clock().timestamp()
+        return (
+            self.db.execute(
+                """SELECT 1 FROM identity.enrollments
+            WHERE session=? AND token=? AND dialogue=1 AND granted<=? AND expires>?""",
+                (session, token, now, now),
+            ).fetchone()
+            is not None
+        )
+
+    def append_line(self, session, character, token, source, role, text):
+        # Test the grant in the same statement, including late delivery receipts.
+        now = self.repository.clock().timestamp()
+        self.db.execute(
+            """INSERT OR IGNORE INTO identity.dialogue
+            SELECT session,?,token,?,?,? FROM identity.enrollments
+            WHERE session=? AND token=? AND dialogue=1 AND granted<=? AND expires>?""",
+            (character, source, role, text, session, token, now, now),
+        )
+
+    def dialogue(self, session, character, token, limit=32, *, query=""):
+        now = self.repository.clock().timestamp()
+        rows = self.db.execute(
+            """SELECT d.role,d.text FROM identity.dialogue d
+            JOIN identity.enrollments e USING(session,token)
+            WHERE d.session=? AND d.character=? AND d.token=? AND e.dialogue=1
+            AND e.granted<=? AND e.expires>? ORDER BY d.rowid DESC LIMIT ?""",
+            (session, character, token, now, now, -1 if query else limit),
+        )
+        # Include the newest exchange and retrieve older lines by the same
+        # lexical overlap used for game memory. Keep the working set bounded.
+        terms = words(query)
+        ranked = heapq.nlargest(
+            limit,
+            (
+                (i < 2, len(terms & words(text)), -i, role, text)
+                for i, (role, text) in enumerate(rows)
+            ),
+        )
+        return [(role, text) for _, _, _, role, text in reversed(ranked)]
 
     def recognize(self, session_id: str, embedding: Embedding) -> IdentityMatch:
         now = self.purge_expired()
@@ -245,6 +299,8 @@ async def check_in(
 class ArrivalMatcher:
     """Event-loop only. Opted-in roster frozen for one controlled-area run."""
 
+    allow_empty = False
+
     def __init__(
         self,
         store: IdentityStore,
@@ -261,7 +317,8 @@ class ArrivalMatcher:
         self.matcher = Matcher()
         self.reset()
         self._roster = self._active()
-        if not self._roster:
+        self._armed = True
+        if not self._roster and not self.allow_empty:
             raise ValueError("no active arrival enrollment for this session")
         if len(set(self._roster.values())) != len(self._roster):
             raise ValueError("choose distinct public names for this session")
@@ -277,7 +334,7 @@ class ArrivalMatcher:
         )
 
     def permitted(self) -> bool:
-        if not self._roster:
+        if not self._armed:
             return False
         try:
             if self._active() == self._roster:
@@ -299,6 +356,7 @@ class ArrivalMatcher:
 
     def close(self):
         self.reset()
+        self._armed = False
         self._roster.clear()
 
     def observe(self, sample: Embedding):
@@ -320,6 +378,7 @@ class ArrivalMatcher:
         self._track = sample.track_id
         self._token = match.player_id
         self._at = sample.at_s
+        return match
 
     def visit(self, now: float) -> tuple[str, str] | None:
         name = self.name(now)

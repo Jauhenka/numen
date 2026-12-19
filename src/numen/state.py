@@ -143,7 +143,9 @@ class Disposition(Record):
         )
 
 
-def should_initiate(state: CharacterState, event: Event, now: float) -> bool:
+def should_initiate(
+    state: CharacterState, event: Event, now: float, *, introduction=False
+) -> bool:
     return (
         event.type == "tick"
         and state.proactive
@@ -153,7 +155,7 @@ def should_initiate(state: CharacterState, event: Event, now: float) -> bool:
         and state.occupied_since is not None
         and state.attention.track_id is not None
         and now >= state.occupied_since + state.stable_s
-        and now >= state.next_greeting
+        and (introduction or now >= state.next_greeting)
     )
 
 
@@ -296,6 +298,9 @@ class TurnContext:
     reply: ReplyStream
     recent: tuple[str, ...] = ()
     arrival_name: str | None = None
+    introduction: str | None = None
+    awaiting_match: bool = False
+    dialogue: tuple[tuple[str, str], ...] = ()
     proactive: bool = False
     listeners: int = 0
     buffered: bool = False
