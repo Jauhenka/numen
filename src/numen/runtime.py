@@ -251,7 +251,11 @@ class Runtime:
             self._focus_object()
 
     def _focus_object(self):
-        self.objects.expire(self.clock())
+        now = self.clock()
+        self.objects.expire(now)
+        self.objects.update_speech(
+            now, busy=bool(self._scene.onset) or self.output.speech_pending
+        )
         if screen := self.output.presentation:
             free = not (self.state.paused or self.state.speaking or self._scene.onset)
             screen.focus_object(self.objects.gaze if free else None)
@@ -758,7 +762,20 @@ class Runtime:
                                 self.scope, event.event_id, action, streaming=False
                             )
                         cues.append(action)
-                if current and updated.status != "rejected" and event.type != "text.input":
+                # The screen receives tracking changes directly via update_state.
+                # While playback owns the consumer, queuing them too can fill
+                # the output queue and make the camera reader abort the line.
+                live_tracking = (
+                    self.output.presentation is not None
+                    and self.output.speech_pending
+                    and event.type in {"presence.entered", "presence.left", "attention.changed"}
+                )
+                if (
+                    current
+                    and updated.status != "rejected"
+                    and event.type != "text.input"
+                    and not live_tracking
+                ):
                     if self.state.expression != updated.expression and self.output.free > len(
                         cues
                     ):

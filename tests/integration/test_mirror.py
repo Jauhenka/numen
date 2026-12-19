@@ -321,7 +321,7 @@ async def test_camera_session_remembers_a_solo_guest_and_forgets_on_camera_off(
         assert "пирожок" in await say(game, "Будем стоять")
 
 
-@pytest.mark.parametrize("loss", ["photo", "face", "both"])
+@pytest.mark.parametrize("loss", ["photo", "face", "both", "motion"])
 async def test_cat_speech_finishes_when_phone_moves(loss):
     import asyncio
 
@@ -367,7 +367,7 @@ async def test_cat_speech_finishes_when_phone_moves(loss):
         game.observe_objects([cat])
         await game.handle(event("tick"))
         await generating.wait()
-        if loss in {"photo", "both"}:
+        if loss in {"photo", "both", "motion"}:
             now += 1.2
             await game.check_arrival()
         if loss in {"face", "both"}:
@@ -376,6 +376,16 @@ async def test_cat_speech_finishes_when_phone_moves(loss):
         assert not sink.stops
         await playing.wait()
         assert screen.frame.expression == "fear"
+        if loss == "motion":
+            # A moving guest produces more gaze updates than fit in the output
+            # queue while the speaker is busy playing the full warning.
+            for index in range(80):
+                now += 0.08
+                await game.handle(
+                    event("attention.changed", track_id="visitor", x=(-1) ** index * 0.1)
+                )
+                await game.check_arrival()
+            assert screen.frame.gaze.x < 0
         if loss in {"face", "both"}:
             await game.handle(event("presence.entered", track_id="return"))
         now += 2
@@ -442,3 +452,62 @@ async def test_cat_line_still_stops_for_explicit_interruptions(stop):
     finally:
         await game.disable_camera()
         await watch
+
+
+@pytest.mark.parametrize("confidence, expected", [(0.72, True), (0.50, False)])
+async def test_one_clear_glimpse_of_cat_is_enough(confidence, expected):
+    now = 1.0
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    game.camera_status = "active"
+    game.observe_objects([Detection(label="cat", x=0.1, y=0, confidence=confidence)])
+    now += 1.3
+    game.observe_objects([])
+    await game.handle(event("tick"))
+    if expected:
+        assert "дрожит моё серебро" in (await deliver(game)).text
+    else:
+        assert not game.output.speech_pending
+
+
+@pytest.mark.parametrize("during", ["player", "riddle"])
+async def test_cat_shown_during_a_long_riddle_waits_for_the_last_word(during):
+    now = 1.0
+    game = Runtime(PACK, FakeLLM([]), session_id="play", clock=lambda: now)
+    game.camera_status = "active"
+    cat = Detection(label="cat", x=0.1, y=0, confidence=0.55)
+
+    def show_photo():
+        nonlocal now
+        for _ in range(2):
+            now += 0.4
+            game.observe_objects([cat])
+
+    start = event("speech.started")
+    await game.handle(start)
+    if during == "player":
+        show_photo()
+        now += 5
+        game.observe_objects([])
+        await game.check_arrival()
+    await game.finish_speech(start.event_id, "Я Евген")
+    (riddle,) = [a async for a in game.actions() if a.type == "speech.segment"]
+    assert "два стула" in riddle.payload.text
+    if during == "riddle":
+        show_photo()
+    for _ in range(9):
+        now += 1
+        game.observe_objects([])
+        await game.check_arrival()
+        await game.handle(event("tick"))
+        assert not [a async for a in game.actions() if a.type == "speech.segment"]
+    assert not game.output.cancellation(riddle).is_set()
+    await game.output.ack(
+        DeliveryAck(
+            action_id=riddle.action_id, turn_id=riddle.turn_id, status="segment.completed"
+        )
+    )
+    await game.handle(event("tick"))
+    assert "Уберите этого страшного зверя" in (await deliver(game)).text
+    await game.handle(event("tick"))
+    assert not game.output.speech_pending
+    assert "пирожок" in await say(game, "Останемся стоять")

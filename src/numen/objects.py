@@ -25,10 +25,11 @@ class Reaction(Record):
     cooldown_s: float = Field(default=60, ge=5, le=3600)
     # A fleeting sighting can trigger a complete line, even after gaze moves on.
     hold_s: float = Field(default=0, ge=0, le=15)
+    single_frame_confidence: float | None = Field(default=None, ge=MIN_CONFIDENCE, le=1)
 
 
 class ObjectFocus:
-    """One target. Require two consistent sightings and coalesce small movements."""
+    """One target. Require two sightings unless a rule allows a confident first hit."""
 
     def __init__(self, rules):
         self.rules = {r.label: r for r in rules}
@@ -44,7 +45,7 @@ class ObjectFocus:
         self.spoken = False
 
     def expire(self, now):
-        if self.held and now > self.held[1]:
+        if self.held and self.held[1] is not None and now > self.held[1]:
             self.held = None
         if self.last is not None and now - self.last > 1:
             self.target = self.last = self.gaze = None
@@ -61,13 +62,28 @@ class ObjectFocus:
             return
         if self.target and best.label != self.target.label:
             self.clear()
+        rule = self.rules[best.label]
         if self.target and now - self.last >= 0.1:
             base = self.gaze or self.target
             self.gaze = LookAt(x=(base.x + best.x) / 2, y=(base.y + best.y) / 2, active=True)
+        elif rule.single_frame_confidence and best.confidence >= rule.single_frame_confidence:
+            self.gaze = LookAt(x=best.x, y=best.y, active=True)
         self.target = best
         self.last = now
-        rule = self.rules[best.label]
         if rule.hold_s and self.gaze and not self.spoken:
+            self.held = (rule, now + rule.hold_s)
+
+    def _ready(self, rule, now):
+        return not self.spoken and now >= max(self.next_line, self.cooldowns.get(rule.label, 0))
+
+    def update_speech(self, now, *, busy):
+        """Count the grace period only when the conversation has room for the line."""
+        if not self.held:
+            return
+        rule, deadline = self.held
+        if busy and self._ready(rule, now):
+            self.held = (rule, None)
+        elif not busy and deadline is None:
             self.held = (rule, now + rule.hold_s)
 
     def pending(self, now):
@@ -78,7 +94,7 @@ class ObjectFocus:
             rule = self.held[0]
         else:
             return None
-        if not self.spoken and now >= max(self.next_line, self.cooldowns.get(rule.label, 0)):
+        if self._ready(rule, now):
             return rule
 
     def mark(self, rule, now):
