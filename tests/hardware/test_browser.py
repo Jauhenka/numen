@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from numen.config import load_character
-from numen.contracts import Event
+from numen.contracts import Event, LookAt
 from numen.providers.llm import FakeLLM, LLMChunk
 from numen.runtime import Runtime
 
@@ -87,12 +87,26 @@ async def test_player(pack, mode):
             sink = Sink()
             pump = asyncio.create_task(Playback(game, Synth(), sink, VoiceHealth()).run())
             try:
-                await game.handle(event("2", "presence.entered", track_id="t", x=0.9))
+                await game.handle(event("2", "presence.entered", track_id="t", x=0.8, y=0.4))
                 await game.handle(event("3", "text.input", text="speak"))
                 await expect(page.locator("body")).to_have_attribute("data-status", "speaking")
                 await page.keyboard.press("d")
                 await page.locator("#debug").wait_for()
                 await expect(page.locator("#debug")).to_contain_text("mouth   1.00")
+                if mode == "head":
+                    # The front-facing camera sees the player's left on its right.
+                    target = game.state.attention
+                    x = -target.x if pack == "mirror" else target.x
+                    await expect(page.locator("#debug")).to_contain_text(
+                        f"gaze   {x:.2f}   {target.y:.2f}"
+                    )
+                    if pack == "mirror":
+                        game.output.presentation.focus_object(
+                            LookAt(x=-0.7, y=-0.2, active=True)
+                        )
+                        await expect(page.locator("#debug")).to_contain_text(
+                            "gaze   0.70   -0.20"
+                        )
                 await game.interrupt("cut")
                 await expect(page.locator("body")).to_have_attribute("data-status", "idle")
                 assert not await page.locator("#caption").text_content()

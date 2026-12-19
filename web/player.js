@@ -193,6 +193,8 @@ function simple(p, t) {
   );
 }
 const isDemo = params.has("demo");
+// The camera faces the viewer. Only live mirror targets need left/right reversal.
+const gazeDirection = !isDemo && body.dataset.avatar === "mirror" ? -1 : 1;
 const manual = isDemo && params.has("time");
 let elapsed = Number(params.get("time")) || 0;
 if (manual)
@@ -232,7 +234,7 @@ function draw(now) {
 }
 function updatePose(state, blend) {
   const gaze = state.gaze;
-  pose.x += ((gaze.active ? gaze.x : 0) - pose.x) * blend;
+  pose.x += ((gaze.active ? gazeDirection * gaze.x : 0) - pose.x) * blend;
   pose.y += ((gaze.active ? gaze.y : 0) - pose.y) * blend;
   for (const [name, expr] of Object.entries({
     joy: "joy",
