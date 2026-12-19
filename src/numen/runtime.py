@@ -861,8 +861,7 @@ class Runtime:
                 if line.introduction:
                     self.riddles.last_name = line.introduction
                     if guests:
-                        _, role = self.riddles.guest(line.introduction)
-                        key = str(self._behavior.public_riddles.index(role))
+                        key = self.riddles.face_slot(line.introduction)
                         live.remember(solo, key, line.introduction, self.clock())
                 elif guests and visit and visit[1]:
                     self.riddles.last_name = visit[1]

@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from itertools import cycle
 
 from pydantic import Field, field_validator
 
@@ -12,7 +13,8 @@ from .providers.llm import LLMRequest, Message
 
 
 class PublicRiddle(Quest):
-    names: tuple[PublicName, ...] = Field(min_length=1, max_length=16)
+    # An explicit empty list puts the question in the general guest rotation.
+    names: tuple[PublicName, ...] = Field(max_length=16)
     greeting: Phrase
     criteria: Phrase
     retry: Phrase
@@ -37,7 +39,7 @@ class Line:
 
 _INTRO = re.compile(
     r"^(?:(?:здравствуй(?:те)?|привет|приветствую|добрый (?:день|вечер)|зеркало|а) )*"
-    r"(?:(?:меня зовут|зовут меня|зови меня|мое имя|это я|я|перед тобой) )?"
+    r"(?:(?P<intro>меня зовут|зовут меня|зови меня|мое имя|это я|я|перед тобой) )?"
 )
 
 
@@ -46,6 +48,8 @@ class RiddleGame:
         self.names = {
             normalized(name): (name, riddle) for riddle in riddles for name in riddle.names
         }
+        self.general = cycle(riddle for riddle in riddles if not riddle.names)
+        self.slots = {}
         self.last_name = None
         self.opening_due = False
         self.offered = set()
@@ -76,6 +80,41 @@ class RiddleGame:
         name = self.last_name if arrival_name is None else arrival_name
         return self.names.get(normalized(name)) if name else None
 
+    def face_slot(self, display):
+        # Aliases share a role. Two guests who drew the same question do not.
+        _, role = self.guest(display)
+        return self.slots.setdefault(role, str(len(self.slots)))
+
+    def _introduce(self, text, words, guest):
+        prefix = _INTRO.match(words)
+        name = words[prefix.end() :]
+        name = re.sub(r" (?:загадай (?:мне )?загадку|я готов|я пришел за загадкой)$", "", name)
+        name = name.removesuffix(" зеркало")
+        if name in self.names:
+            return self.names[name]
+
+        # A bare word can be a name at the door, but is usually an answer
+        # once a riddle is in play. Preserve ё from the original transcript.
+        intro = prefix["intro"]
+        if not name or len(name) > 32 or not all(part.isalpha() for part in name.split()):
+            return None
+        if not intro and (guest or " " in name or text.endswith("?")):
+            return None
+        start = len(prefix[0].split())
+        tokens = re.findall(r"\w+", text)[start : start + len(name.split())]
+        answering = guest and guest[1] not in self.solved
+        if intro == "я" and (" " in name or (answering and not tokens[0][0].isupper())):
+            return None
+        if name in {"я", "да", "нет", "привет", "здравствуй", "зеркало", "спасибо"}:
+            return None
+        template = next(self.general, None)
+        if template is None:
+            return None
+        display = " ".join(tokens).title()
+        role = template.model_copy(update={"names": (display,)})
+        self.names[name] = (display, role)
+        return display, role
+
     def welcome(self, arrival_name, opening):
         if arrival_name:
             display, riddle = self.guest(arrival_name)
@@ -96,11 +135,10 @@ class RiddleGame:
             return self.welcome(context.arrival_name, opening)
         text = context.event.payload.text
         words = normalized(text)
-        name = _INTRO.sub("", words)
-        name = re.sub(r" (?:загадай (?:мне )?загадку|я готов|я пришел за загадкой)$", "", name)
-        name = name.removesuffix(" зеркало")
-        if name in self.names:
-            display, riddle = self.names[name]
+        guest = self.guest(context.arrival_name)
+        repeat = words in {"загадка", "повтори", "повтори загадку", "еще раз", "повтори вопрос"}
+        if not repeat and (introduced := self._introduce(text, words, guest)):
+            display, riddle = introduced
             if riddle in self.solved:
                 return Line(
                     f"{display}, твоя загадка уже разгадана. Серебро помнит твою победу!",
@@ -109,7 +147,6 @@ class RiddleGame:
                 )
             greeting = riddle.greeting.replace("{name}", display)
             return Line(f"{greeting} {riddle.question}", offer=riddle, introduction=display)
-        guest = self.guest(context.arrival_name)
         if guest and re.search(
             r"(?:как меня зовут|помнишь (?:ли ты )?(?:меня|мое имя)|узнаешь меня|кто я|назови мое имя)$",
             words,
@@ -117,7 +154,6 @@ class RiddleGame:
             return Line(f"Моё серебро хранит твоё имя, {guest[0]}.", "joy")
         if re.match(r"^(меня зовут|мое имя|зови меня|зовут меня) ", words):
             return Line("Туман скрыл твоё имя… Назови себя ещё раз, путник.")
-        repeat = words in {"загадка", "повтори", "повтори загадку", "еще раз", "повтори вопрос"}
         if not guest:
             return Line(opening) if repeat else None
         display, riddle = guest
