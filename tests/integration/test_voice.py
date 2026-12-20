@@ -69,6 +69,45 @@ def session(**options):
     return voice, llm
 
 
+async def test_mac_mirror_uses_native_speaker_and_keeps_portaudio_fallback(monkeypatch):
+    from contextlib import AsyncExitStack
+    from types import SimpleNamespace
+
+    from numen import cli
+    from numen.providers import audio, mac_audio
+
+    class TestSpeaker:
+        def __init__(self, sample_rate, *, reference):
+            self.sample_rate = sample_rate
+            self.reference = reference
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+    class Native(TestSpeaker):
+        pass
+
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="darwin", stderr=None))
+    monkeypatch.setattr(audio, "Speaker", TestSpeaker)
+    monkeypatch.setattr(mac_audio, "MacSpeaker", Native)
+    mirror = load_character(Path("characters/mirror"))
+    echo = object()
+    async with AsyncExitStack() as stack:
+        sink = await cli._speaker(stack, mirror, 24000, echo)
+        assert isinstance(sink, Native)
+        assert sink.sample_rate == 24000 and sink.reference is echo
+        assert type(await cli._speaker(stack, PACK, 22050, None)) is TestSpeaker
+
+        async def unavailable(self):
+            raise OSError("unavailable")
+
+        monkeypatch.setattr(Native, "__aenter__", unavailable)
+        assert type(await cli._speaker(stack, mirror, 24000, None)) is TestSpeaker
+
+
 async def test_partial_transcript_not_committed():
     voice, llm = session()
     async with voice:

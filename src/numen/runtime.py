@@ -39,7 +39,8 @@ from .providers.vision import VisionProvider
 from .reflection import ReflectionProposal, consolidate
 from .riddles import RiddleGame
 from .state import CharacterState, Disposition, TurnContext
-from .telemetry import TurnTimings
+from .telemetry import Inspector, TurnTimings
+from .window import DialogueWindow
 
 
 @dataclass
@@ -124,10 +125,17 @@ class Runtime:
         session_id: str,
         db_path: Path | None = None,
         clock: Callable[[], float] = monotonic,
+        rolling_summary: bool = False,
         auto_reflect: bool = True,
     ) -> AsyncIterator[Self]:
         if db_path is None:
-            yield cls(character, llm, session_id=session_id, clock=clock)
+            yield cls(
+                character,
+                llm,
+                session_id=session_id,
+                clock=clock,
+                rolling_summary=rolling_summary,
+            )
             return
         with MemoryRepository(db_path) as memory:
             async with AsyncSqliteSaver.from_conn_string(str(memory.checkpoint_path)) as saver:
@@ -139,6 +147,7 @@ class Runtime:
                     checkpointer=saver,
                     clock=clock,
                     auto_reflect=auto_reflect,
+                    rolling_summary=rolling_summary,
                 )
                 try:
                     yield runtime
@@ -157,6 +166,7 @@ class Runtime:
         memory: MemoryRepository | None = None,
         checkpointer: AsyncSqliteSaver | None = None,
         clock: Callable[[], float] = monotonic,
+        rolling_summary: bool = False,
         auto_reflect: bool = True,
     ):
         if capacity < 1:
@@ -168,8 +178,9 @@ class Runtime:
         self._behavior = character.behavior
         self._run_id = str(uuid4())
         self.last_node_ms: dict[str, float] = {}
+        self.inspector = Inspector()
         self.graph = build_graph(
-            GraphDeps(character, llm, self.last_node_ms, memory, checkpointer)
+            GraphDeps(character, llm, self.last_node_ms, memory, checkpointer, self.inspector)
         )
         self.avatar = character.presentation.avatar
         self._voice_id = character.presentation.voice_id
@@ -185,9 +196,12 @@ class Runtime:
         self._results: dict[str, TurnResult] = {}
         riddles = self._behavior.public_riddles
         self.riddles = RiddleGame(riddles) if riddles else None
+        self.window = DialogueWindow() if rolling_summary else None
         self.output = OutputCoordinator(
             capacity,
-            self._acknowledge if memory or riddles or self._behavior.object_reactions else None,
+            self._acknowledge
+            if self.window or memory or riddles or self._behavior.object_reactions
+            else None,
         )
         self._scene.outputs.add(self.output)
         self.timings = TurnTimings()
@@ -229,6 +243,8 @@ class Runtime:
             (self._writer.generating or self.memory).acknowledge(self.scope, ack)
         if self.riddles:
             self.riddles.acknowledge(ack, self._scene.interrupt)
+        if self.window:
+            self.window.acknowledge(ack)
 
     def _solo_visit(self):
         if (
@@ -422,6 +438,8 @@ class Runtime:
             await self.output.interrupt()
         if invalidate:
             self._recent.clear()
+            if self.window:
+                self.window.clear()
         self._audience_version = self._scene.version
         self._interrupt = self._scene.interrupt
 
@@ -539,7 +557,17 @@ class Runtime:
                 self._scene.onset = (event.event_id, version[1])
                 self._voice_visit = (event.event_id, self._solo_visit())
             async with self._lock:
+                self.inspector.recalled = 0
+                started = monotonic()
                 result = await self._turn(event, audience, version)
+                self.inspector.history.append(
+                    {
+                        "revision": result.state_revision,
+                        "event": event.type,
+                        "status": result.status,
+                        "ms": round(1000 * (monotonic() - started), 2),
+                    }
+                )
             outcome.set_result(result)
             return result
         except BaseException as exc:
@@ -643,6 +671,12 @@ class Runtime:
                     len(audience.known_ids) + int(audience.unknown_present),
                 )
                 audience = self.state.effective_audience(audience, event)
+                window = self.window
+                if window and not Policy.allowed_visibility(
+                    audience, f"private:{audience.speaker_id}"
+                ):
+                    window.clear()
+                    window = None
                 recent = tuple(self._recent) if not audience.unknown_present else ()
                 reply = ReplyStream(self._voice_id, publish, self.clock, self._scene.workers)
                 self.timings = reply.timings
@@ -699,6 +733,7 @@ class Runtime:
                     self.clock(),
                     reply,
                     recent,
+                    window=window,
                     listeners=listeners,
                     arrival_name=visit[1] if visit else None,
                     introduction=introduction,
@@ -881,7 +916,13 @@ class Runtime:
                 and audience.speaker_id
                 and Policy.allowed_visibility(audience, f"private:{audience.speaker_id}")
             ):
-                self._recent.append(event.payload.text)
+                if window:
+                    if context.valid:
+                        window.append(
+                            event.payload.text, [] if context.restricted_reply else cues
+                        )
+                else:
+                    self._recent.append(event.payload.text)
             self._schedule_reflection(event, result)
             return result
         except BaseException:

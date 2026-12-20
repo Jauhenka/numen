@@ -18,7 +18,7 @@ FILES = {name: WEB / name for name in ("index.html", "style.css", "player.js", "
 FILES["oracle.glb"] = ROOT / "characters/oracle/assets/oracle.glb"
 
 
-def build_app(view: Presentation, port: int, mode: str, avatar="oracle"):
+def _local_app(port):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     host = f"127.0.0.1:{port}"
 
@@ -35,6 +35,40 @@ def build_app(view: Presentation, port: int, mode: str, avatar="oracle"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
+
+    return app
+
+
+def inspector_app(runtime, port, token):
+    app = _local_app(port)
+    assets = Path(__file__).with_name("inspector")
+
+    @app.get("/")
+    async def index():
+        return FileResponse(assets / "index.html")
+
+    @app.get("/dashboard.js")
+    async def script():
+        return FileResponse(assets / "dashboard.js")
+
+    @app.get("/dashboard.css")
+    async def style():
+        return FileResponse(assets / "dashboard.css")
+
+    @app.get("/snapshot")
+    async def snapshot(request: Request):
+        if not secrets.compare_digest(
+            request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()
+        ):
+            return Response(status_code=403)
+        return runtime.inspector.snapshot(runtime)
+
+    return app
+
+
+def build_app(view: Presentation, port: int, mode: str, avatar="oracle"):
+    app = _local_app(port)
+    host = f"127.0.0.1:{port}"
 
     @app.get("/")
     async def index():
@@ -102,15 +136,33 @@ class _Server(uvicorn.Server):
 
 @asynccontextmanager
 async def serve(runtime, mode, port):
+    view = Presentation(runtime)
+    try:
+        async with _listen(
+            port, view.token, lambda p: build_app(view, p, mode, runtime.avatar)
+        ) as url:
+            yield url
+    finally:
+        runtime.output.presentation = None
+
+
+@asynccontextmanager
+async def inspect_runtime(runtime, port):
+    token = secrets.token_urlsafe(32)
+    async with _listen(port, token, lambda p: inspector_app(runtime, p, token)) as url:
+        yield url
+
+
+@asynccontextmanager
+async def _listen(port, token, factory):
     if not 0 <= port <= 65535:
         raise ValueError("invalid presentation port")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", port))
         port = sock.getsockname()[1]
-        view = Presentation(runtime)
         server = _Server(
             uvicorn.Config(
-                build_app(view, port, mode, runtime.avatar),
+                factory(port),
                 access_log=False,
                 log_level="error",
                 lifespan="off",
@@ -127,8 +179,7 @@ async def serve(runtime, mode, port):
                     await task
                     raise RuntimeError("screen startup failed")
                 await asyncio.sleep(0.01)
-            yield f"http://127.0.0.1:{port}/#{view.token}"
+            yield f"http://127.0.0.1:{port}/#{token}"
         finally:
-            runtime.output.presentation = None
             server.should_exit = True
             await task

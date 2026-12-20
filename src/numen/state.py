@@ -25,6 +25,7 @@ from .objects import Reaction
 from .output import ReplyStream
 from .policy import Audience
 from .riddles import Line, RiddleGame
+from .window import DialogueWindow
 
 
 class Affect(Record):
@@ -300,6 +301,8 @@ class TurnContext:
     now: float
     reply: ReplyStream
     recent: tuple[str, ...] = ()
+    window: DialogueWindow | None = None
+    restricted_reply: bool = False
     arrival_name: str | None = None
     reaction: Reaction | None = None
     reacting: bool = False

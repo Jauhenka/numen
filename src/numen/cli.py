@@ -18,23 +18,41 @@ from .config import CharacterDefinition, load_character
 from .contracts import DeliveryAck, Event
 from .memory import MemoryRepository
 from .policy import Audience
-from .providers.llm import FakeLLM, LLMChunk, LocalLLM
+from .providers.llm import DeepSeekLLM, FakeLLM, LLMChunk, LocalLLM
 from .replay import replay
 from .runtime import Runtime
 
 
-async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None:
-    if args.command == "run" and args.profile == "local":
-        provider = LocalLLM(
-            model=args.model,
-            base_url=args.base_url,
-            thinking=args.thinking,
-            max_tokens=args.max_tokens,
-            prompt_bytes=args.prompt_bytes,
-        )
-    else:
+def _provider(character, args):
+    profile = getattr(args, "profile", "mock")
+    if profile == "mock":
         lines = (character.persona.opening, *character.mock_replies)
-        provider = FakeLLM(*([LLMChunk(text=line)] for line in lines), capture=False)
+        return FakeLLM(*([LLMChunk(text=line)] for line in lines), capture=False)
+    options = {
+        "thinking": args.thinking,
+        "max_tokens": args.max_tokens,
+        "prompt_bytes": args.prompt_bytes,
+    }
+    if args.model:
+        options["model"] = args.model
+    if profile == "deepseek":
+        if args.base_url:
+            raise ValueError("--base-url is only available for local models")
+        print(
+            "Cloud inference · prompts and retrieved context go to DeepSeek.", file=sys.stderr
+        )
+        return DeepSeekLLM(**options)
+    if args.base_url:
+        options["base_url"] = args.base_url
+    return LocalLLM(**options)
+
+
+async def _run(character: CharacterDefinition, args: argparse.Namespace) -> int | None:
+    provider = _provider(character, args)
+    if args.command in ("eval", "benchmark"):
+        from .lab import measure
+
+        return await measure(character, provider, args)
     if args.command == "replay":
         await replay(args.file, character, provider, args.session, args.db)
         return
@@ -51,10 +69,31 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> None
             speaker_id=args.player,
         )
     async with (
-        Runtime.open(character, provider, session_id=args.session, db_path=args.db) as runtime,
+        Runtime.open(
+            character,
+            provider,
+            session_id=args.session,
+            db_path=args.db,
+            rolling_summary=args.rolling_summary,
+        ) as runtime,
         AsyncExitStack() as screens,
         vision_cli.camera_session(runtime, args),
     ):
+        if args.embeddings:
+            from .semantic import SemanticSearch
+
+            runtime.memory.semantic = SemanticSearch(args.embeddings)
+        if args.inspect is not None:
+            try:
+                from .server import inspect_runtime
+            except ImportError:
+                raise RuntimeError("install the presentation extra") from None
+            url = await screens.enter_async_context(inspect_runtime(runtime, args.inspect))
+            print(f"Private inspector · {url}", file=sys.stderr, flush=True)
+            if args.open_inspector:
+                import webbrowser
+
+                await asyncio.to_thread(webbrowser.open_new_tab, url)
         if args.present:
             try:
                 from .server import serve
@@ -88,28 +127,68 @@ async def _typed_voice_turn(runtime, text):
         print("Не удалось передать реплику. Повторите её.", file=sys.stderr)
 
 
-async def _voice(runtime: Runtime, character: CharacterDefinition, args: argparse.Namespace):
-    from .providers.audio import Microphone, Piper, ReferenceEcho, Speaker, WebRTCVAD, Whisper
-    from .voice import VoiceSession
+def _synthesizer(character: CharacterDefinition, args: argparse.Namespace):
+    from .providers.audio import Piper, SileroAidar
 
-    language = character.language
+    if args.piper_voice:
+        return Piper(args.piper_voice, args.speed)
+    if character.language == "ru" and character.presentation.voice_id == "mirror_deep":
+        try:
+            tts = SileroAidar(args.audio_models / "v5_6_ru.pt")
+        except (OSError, ImportError, ValueError, RuntimeError) as exc:
+            print(
+                f"Айдар недоступен ({type(exc).__name__}). Использую Piper Dmitri.",
+                file=sys.stderr,
+            )
+        else:
+            print("Голос зеркала · Айдар (Silero v5.6)", file=sys.stderr)
+            return tts
+
     name = (
         "en_US-ljspeech-medium"
-        if language == "en"
+        if character.language == "en"
         else {"beacon_07": "ru_RU-denis-medium"}.get(
             character.presentation.voice_id, "ru_RU-dmitri-medium"
         )
     )
-    folder = args.piper_voice or args.audio_models / ("vits-piper-" + name)
+    return Piper(args.audio_models / ("vits-piper-" + name), args.speed)
+
+
+async def _speaker(devices: AsyncExitStack, character: CharacterDefinition, rate: int, echo):
+    from .providers.audio import Speaker
+
+    if (
+        sys.platform == "darwin"
+        and character.language == "ru"
+        and character.presentation.voice_id == "mirror_deep"
+    ):
+        from .providers.mac_audio import MacSpeaker
+
+        try:
+            return await devices.enter_async_context(MacSpeaker(rate, reference=echo))
+        except (ImportError, OSError, RuntimeError) as exc:
+            print(
+                f"Вывод через AVAudioEngine недоступен ({type(exc).__name__}). "
+                "Использую PortAudio.",
+                file=sys.stderr,
+            )
+    return await devices.enter_async_context(Speaker(rate, reference=echo))
+
+
+async def _voice(runtime: Runtime, character: CharacterDefinition, args: argparse.Namespace):
+    from .providers.audio import Microphone, ReferenceEcho, WebRTCVAD, Whisper
+    from .voice import VoiceSession
+
+    language = character.language
     async with AsyncExitStack() as devices:
         try:
             if args.voice_mode == "ptt" and not sys.stdin.isatty():
                 raise OSError("push-to-talk requires a terminal")
             recognizer = Whisper(args.audio_models / "sherpa-onnx-whisper-tiny", language)
-            tts = Piper(folder, args.speed)
+            tts = await asyncio.to_thread(_synthesizer, character, args)
             vad = WebRTCVAD(args.vad)
             echo = ReferenceEcho(args.echo_threshold) if args.voice_mode == "duplex" else None
-            sink = await devices.enter_async_context(Speaker(tts.sample_rate, reference=echo))
+            sink = await _speaker(devices, character, tts.sample_rate, echo)
             mic = await devices.enter_async_context(Microphone())
         except Exception as exc:  # noqa: BLE001 - startup includes native device errors
             print(
@@ -225,7 +304,11 @@ async def _terminal(
         print(f"{name} ({args.profile}) · /quit to exit")
     while True:
         try:
-            if args.camera == "on" or runtime.output.presentation:
+            if (
+                args.camera == "on"
+                or runtime.output.presentation
+                or getattr(args, "inspect", None) is not None
+            ):
                 line = await _drain_until(
                     runtime, asyncio.create_task(_camera_line(interactive)), name
                 )
@@ -289,12 +372,31 @@ def main() -> int:
     check.add_argument("character", type=Path)
     run = commands.add_parser("run", help="start a text or voice session")
     run.add_argument("--character", type=Path, required=True)
-    run.add_argument("--profile", choices=["mock", "local"], default="mock")
-    run.add_argument("--model", default="default_model")
-    run.add_argument("--base-url", default="http://127.0.0.1:8080/v1")
-    run.add_argument("--thinking", action="store_true")
-    run.add_argument("--max-tokens", type=int, default=1024)
-    run.add_argument("--prompt-bytes", type=int, default=8192)
+    bench = commands.add_parser("benchmark", help="measure synthetic dialogue latency")
+    evaluate = commands.add_parser("eval", help="score synthetic character and privacy cases")
+    for sub in (run, bench, evaluate):
+        sub.add_argument("--profile", choices=["mock", "local", "deepseek"], default="mock")
+        sub.add_argument("--model")
+        sub.add_argument("--base-url")
+        sub.add_argument("--thinking", action="store_true")
+        sub.add_argument("--max-tokens", type=int, default=1024)
+        sub.add_argument("--prompt-bytes", type=int, default=8192)
+    for sub in (run, evaluate):
+        sub.add_argument("--embeddings", help="loopback E5 embeddings base URL")
+    for sub in (bench, evaluate):
+        sub.add_argument("--runs", type=int, default=1)
+        sub.add_argument("--output", type=Path)
+    bench.add_argument(
+        "--audio-models", type=Path, help="benchmark Whisper and Piper with synthetic speech"
+    )
+    bench.add_argument("--warmup", type=int, default=0)
+    bench.add_argument("--character", type=Path)
+    run.add_argument(
+        "--open-inspector", action="store_true", help="open private dashboard in browser"
+    )
+    run.add_argument(
+        "--inspect", type=int, metavar="PORT", help="private dashboard (0 for automatic)"
+    )
     run.add_argument(
         "--present", choices=("head", "face", "terminal"), help="read-only public player screen"
     )
@@ -313,7 +415,7 @@ def main() -> int:
     run.add_argument(
         "--language", choices=["ru", "en"], help="voice language (default from pack)"
     )
-    run.add_argument("--speed", type=float, default=1.0)
+    run.add_argument("--speed", type=float, default=1.0, help="Piper speech speed (0.5–2)")
     run.add_argument("--voice-mode", choices=["half", "duplex", "ptt"], default="half")
     run.add_argument("--endpoint-ms", type=int, default=440)
     run.add_argument("--onset-ms", type=int, default=100)
@@ -321,6 +423,11 @@ def main() -> int:
     run.add_argument("--vad", type=int, choices=range(4), default=2)
     run.add_argument("--db", type=Path, help="enable local durable storage")
     run.add_argument("--session", default="local")
+    run.add_argument(
+        "--rolling-summary",
+        action="store_true",
+        help="summarize older private text turns using the selected model",
+    )
     run.add_argument("--player", help="organizer-verified sole listener and speaker")
     run.add_argument(
         "--faction", action="append", default=[], help="verified membership (repeatable)"
@@ -351,6 +458,12 @@ def main() -> int:
             if args.command == "run" and args.faction and not args.player:
                 parser.error("--faction requires --player")
             if args.command == "run":
+                if args.rolling_summary and (
+                    not args.player or args.input != "text" or args.profile == "mock"
+                ):
+                    parser.error(
+                        "--rolling-summary requires --player, text input and a local or deepseek profile"
+                    )
                 if args.objects and args.camera != "on":
                     parser.error("--objects requires --camera on")
                 matching = args.recognize_arrivals or args.introductions
@@ -368,6 +481,8 @@ def main() -> int:
                     parser.error("choose 1–525600 minutes")
                 if matching and not sys.stdin.isatty():
                     parser.error("automatic matching requires interactive confirmation")
+                if args.open_inspector and args.inspect is None:
+                    args.inspect = 0
                 if args.open_screen and not args.present:
                     parser.error("--open-screen requires --present")
                 if args.present and args.player:
@@ -376,7 +491,15 @@ def main() -> int:
                     parser.error("camera mode cannot assert --player")
                 if args.check_in and (args.input != "text" or not args.player or not args.db):
                     parser.error("--check-in requires verified text with --player and --db")
-            asyncio.run(_run(load_character(args.character), args))
+            if args.command == "run" and args.embeddings and not args.db:
+                parser.error("--embeddings requires --db")
+            if args.command == "eval" or (args.command == "benchmark" and not args.character):
+                from .lab import fixture
+
+                character = fixture()
+            else:
+                character = load_character(args.character)
+            return asyncio.run(_run(character, args)) or 0
     except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
         print(f"numen: {str(exc)!r}", file=sys.stderr)
         return 2

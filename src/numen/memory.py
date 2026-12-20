@@ -88,6 +88,7 @@ class MemoryRepository:
     """One local writer. Use as a context manager to close the connection."""
 
     def __init__(self, path: Path, *, clock: Callable[[], datetime] = _now):
+        self.semantic = None
         self.path = path.resolve()
         self.checkpoint_path = self.path.with_name(self.path.name + ".checkpoints.sqlite")
         self.identity_path = self.path.with_name(self.path.name + ".identity.sqlite")
@@ -99,6 +100,13 @@ class MemoryRepository:
         self._db = sqlite3.connect(self.path, isolation_level=None, timeout=0)
         self._db.executescript("""
             PRAGMA secure_delete = ON;
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS embeddings(
+                session TEXT, character TEXT, source TEXT, model TEXT, vector TEXT NOT NULL,
+                PRIMARY KEY(session, character, source),
+                FOREIGN KEY(session, character, source)
+                  REFERENCES memories(session, character, source) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS memories(
                 session TEXT, character TEXT, source TEXT, data TEXT NOT NULL,
                 PRIMARY KEY(session, character, source)
@@ -162,8 +170,14 @@ class MemoryRepository:
             if existing != memory.model_copy(update={"id": existing.id}):
                 raise ValueError("conflicting memory for source event")
 
+    async def recall(self, scope, query, audience, limit):
+        if self.semantic is None:
+            return self.retrieve(scope, query, audience, limit)
+        candidates = self.retrieve(scope, query, audience, None)
+        return await self.semantic.rank(self._db, query, candidates, limit)
+
     def retrieve(
-        self, scope: MemoryScope, query: str, audience: Audience, limit: int
+        self, scope: MemoryScope, query: str, audience: Audience, limit: int | None
     ) -> list[MemoryRecord]:
         terms = words(query)
         now = self.clock()
@@ -194,7 +208,7 @@ class MemoryRepository:
                 (len(words(relationship.text) & terms), relationship.observed_at, relationship)
             )
         ranked.sort(key=lambda entry: entry[:2], reverse=True)
-        return [item for _, _, item in ranked[: max(0, limit)]]
+        return [item for _, _, item in ranked[: None if limit is None else max(0, limit)]]
 
     def latest(self, scope: MemoryScope) -> TurnResult | None:
         row = self._db.execute(

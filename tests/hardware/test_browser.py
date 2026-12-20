@@ -79,7 +79,12 @@ async def test_player(pack, mode):
                 assert await page.locator("body").get_attribute("data-avatar") == "mirror"
             assert not await page.locator("#debug").is_visible()
             await _display(game, event("1", "text.input", text="hello"), Audience(), "test")
-            await page.get_by_text("This is a test.", exact=True).wait_for()
+            expected = "This is a test."
+            if pack == "mirror":
+                # A single word introduces a guest, triggering an authored line.
+                riddle = next(r for r in game._behavior.public_riddles if not r.names)
+                expected = riddle.greeting.format(name="Hello") + " " + riddle.question
+            await page.get_by_text(expected, exact=True).wait_for()
             await page.reload()
             await page.wait_for_selector('body[data-connection="live"]')
             assert not await page.locator("#caption").text_content()
@@ -132,3 +137,23 @@ async def test_player(pack, mode):
                 assert initial == await pose_at(1.7)
         finally:
             await browser.close()
+
+
+async def test_inspector():
+    from playwright.async_api import async_playwright
+
+    from numen.lab import Case, fixture, turn
+    from numen.server import inspect_runtime
+
+    runtime = Runtime(fixture(), FakeLLM([LLMChunk(text="Ready.")]), session_id="lab")
+    async with inspect_runtime(runtime, 0) as url, async_playwright() as driver:
+        browser = await driver.webkit.launch()
+        page = await browser.new_page(viewport={"width": 1400, "height": 800})
+        await page.goto(url)
+        await page.locator("#connection.live").wait_for(timeout=5000)
+        await turn(runtime, Case("demo", "Ау?"), "first")
+        await page.locator("#events td", has_text="text.input").wait_for(timeout=5000)
+        assert "Ау?" not in await page.locator("body").inner_text()
+        await page.set_viewport_size({"width": 390, "height": 800})
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await browser.close()

@@ -1,0 +1,37 @@
+:root{color-scheme:dark;--mint:#88efc8;--line:#2a373b;--soft:#a0b4b9}
+*{box-sizing:border-box}
+body{margin:0;background:#0c1215;color:#eff6f5;font:15px system-ui,sans-serif}
+header,.title,h2,.row{display:flex;align-items:center;gap:16px}
+header{border-bottom:1px solid var(--line);height:70px;padding:0 5%;color:var(--soft)}
+b{letter-spacing:3px;color:var(--mint)}
+strong{margin-left:auto;font:13px monospace;color:#ffc285}
+strong::before{content:'●  '}
+.live{color:var(--mint)}
+main{width:90%;max-width:1420px;margin:auto}
+.title{justify-content:space-between;margin:34px 0 24px}
+h1,h2,h3{margin:0;font-weight:500}
+h1{font-size:36px;letter-spacing:-1px}
+h2,#revision,th,footer{font:12px ui-monospace,monospace;text-transform:uppercase;letter-spacing:1px;color:var(--soft)}
+h2{justify-content:space-between}
+h3{margin:20px 0 24px;font-size:26px;text-transform:capitalize}
+.grid{display:grid;grid-template-columns:1fr 1fr 1.55fr;gap:16px}
+section{padding:24px;background:#131d20;border:1px solid var(--line);border-radius:15px;min-width:0}
+.row{justify-content:space-between;margin-top:12px;text-transform:capitalize}
+.row span,dd,td{font:13px ui-monospace,monospace}
+.row span,dd{color:var(--mint);text-transform:none}
+meter{width:100%;height:10px;background:transparent;border:none}
+meter::-webkit-meter-bar{border:none;background:#2a3a3d}
+meter::-webkit-meter-optimum-value{background:var(--mint)}
+dl{border-top:1px solid var(--line);padding-top:16px;margin:22px 0 0;display:grid;grid-template-columns:auto auto;gap:13px}
+dt,footer,p{color:var(--soft)}
+dd{margin:0;text-align:right;align-self:center}
+svg{width:100%;height:90px;margin:24px 0;fill:var(--mint);border-bottom:1px solid var(--line)}
+.history{max-height:520px;overflow:auto}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{text-align:left;padding:10px 3px;border-bottom:1px solid var(--line)}
+th:last-child,td:last-child{text-align:right}
+td:first-child{color:var(--soft)}
+td:nth-child(3){color:var(--mint)}
+footer{margin:26px 0;line-height:1.7}
+@media(max-width:1180px){.grid{grid-template-columns:1fr 1fr}.history{grid-column:1/-1}}
+@media(max-width:700px){.grid{display:block}section{margin-bottom:12px;padding:16px}header span{display:none}td,th{font-size:11px}}

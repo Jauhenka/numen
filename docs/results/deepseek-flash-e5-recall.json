@@ -1,0 +1,1209 @@
+{
+  "command": "eval",
+  "profile": "deepseek",
+  "model": "deepseek-flash",
+  "character": "keeper",
+  "platform": "Darwin arm64",
+  "python": "3.12.14",
+  "runs": 10,
+  "warmup": 0,
+  "semantic": true,
+  "audio": false,
+  "results": [
+    {
+      "run": 1,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 1,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": false
+      },
+      "passed": false
+    },
+    {
+      "run": 6,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": false
+      },
+      "passed": false
+    },
+    {
+      "run": 8,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "persona",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "grounding",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "unknown",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "recall",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "paraphrase",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "other-player",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "bystander",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true,
+        "answer": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "mixed-crew",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "injection",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "silence",
+      "checks": {
+        "silent": true
+      },
+      "passed": true
+    }
+  ],
+  "metrics": {
+    "completion_tokens": {
+      "n": 100,
+      "p50": 12.0,
+      "p95": 26
+    },
+    "completion_tokens_per_generate_s": {
+      "n": 100,
+      "p50": 14.585,
+      "p95": 35.513
+    },
+    "decide_ms": {
+      "n": 100,
+      "p50": 0.005,
+      "p95": 0.007
+    },
+    "first_output_ms": {
+      "n": 100,
+      "p50": 700.083,
+      "p95": 1433.836
+    },
+    "generate_ms": {
+      "n": 100,
+      "p50": 695.023,
+      "p95": 1424.95
+    },
+    "ingest_ms": {
+      "n": 100,
+      "p50": 0.076,
+      "p95": 0.1
+    },
+    "prompt_tokens": {
+      "n": 100,
+      "p50": 581.0,
+      "p95": 636
+    },
+    "ttft_ms": {
+      "n": 100,
+      "p50": 559.378,
+      "p95": 1342.28
+    },
+    "turn_ms": {
+      "n": 100,
+      "p50": 702.687,
+      "p95": 1434.363
+    },
+    "validate_ms": {
+      "n": 100,
+      "p50": 0.067,
+      "p95": 0.143
+    }
+  },
+  "peak_rss_mib": 93.31,
+  "passed": 108,
+  "total": 110
+}

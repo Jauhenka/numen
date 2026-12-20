@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 from collections.abc import AsyncIterator, Sequence
 from typing import Literal, Protocol, Self
@@ -63,33 +64,25 @@ class FakeLLM:
             yield chunk
 
 
-class LocalLLM:
-    """Loopback OpenAI-compatible SSE client for MLX LM and llama.cpp."""
+class _ChatStream:
+    """Shared bounded SSE protocol. Endpoints are selected by concrete providers."""
 
     def __init__(
         self,
         *,
         model: str = "default_model",
-        base_url: str = "http://127.0.0.1:8080/v1",
         thinking: bool = False,
         max_tokens: int = 1024,
         prompt_bytes: int = 8192,
         timeout_s: float = 60,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
-        match = re.fullmatch(
-            r"http://(127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?(?:/v1)?/?", base_url
-        )
-        if not match or not 1 <= int(match[2] or "80") <= 65535:
-            raise ValueError("expected a loopback HTTP base URL")
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", model):
-            raise ValueError("expected a local model alias")
+            raise ValueError("expected a model alias")
         if not (
             1 <= max_tokens <= 1024 and 1 <= prompt_bytes <= 65536 and 0 < timeout_s <= 300
         ):
             raise ValueError("invalid inference limits")
-        host = "127.0.0.1" if match[1] == "localhost" else match[1]
-        self.url = f"http://{host}:{match[2] or '80'}/v1/chat/completions"
         self.model = model
         self.max_tokens = max_tokens
         self.prompt_bytes = prompt_bytes
@@ -97,6 +90,12 @@ class LocalLLM:
         self.timeout_s = timeout_s
         self.transport = transport
         self.usage: tuple[int, int] | None = None
+
+    def headers(self):
+        return {"Accept-Encoding": "identity"}
+
+    def options(self):
+        return {"chat_template_kwargs": {"enable_thinking": self.thinking}}
 
     async def stream(self, request: LLMRequest) -> AsyncIterator[LLMChunk]:
         self.usage = None
@@ -106,7 +105,7 @@ class LocalLLM:
             "model": self.model,
             "messages": [m.model_dump() for m in request.messages],
             "max_tokens": min(request.max_output_tokens, self.max_tokens),
-            "chat_template_kwargs": {"enable_thinking": self.thinking},
+            **self.options(),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -118,9 +117,7 @@ class LocalLLM:
                 follow_redirects=False,
                 timeout=self.timeout_s,
             ) as client,
-            client.stream(
-                "POST", self.url, json=body, headers={"Accept-Encoding": "identity"}
-            ) as response,
+            client.stream("POST", self.url, json=body, headers=self.headers()) as response,
         ):
             response.raise_for_status()
             if response.headers.get("content-encoding", "identity") != "identity":
@@ -167,3 +164,37 @@ async def _events(response: httpx.Response) -> AsyncIterator[bytes]:
             if len(line) > 65536 or not line.startswith(b"data:"):
                 raise ValueError("invalid event")
             yield line[5:].strip()
+
+
+def loopback(base_url: str) -> str:
+    match = re.fullmatch(
+        r"http://(127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?(?:/v1)?/?", base_url
+    )
+    if not match or not 1 <= int(match[2] or "80") <= 65535:
+        raise ValueError("expected a loopback HTTP base URL")
+    host = "127.0.0.1" if match[1] == "localhost" else match[1]
+    return f"http://{host}:{match[2] or '80'}/v1"
+
+
+class LocalLLM(_ChatStream):
+    def __init__(self, *, base_url="http://127.0.0.1:8080/v1", **kwargs):
+        super().__init__(**kwargs)
+        self.url = loopback(base_url) + "/chat/completions"
+
+
+class DeepSeekLLM(_ChatStream):
+    url = "https://api.deepseek.com/chat/completions"
+
+    def __init__(self, *, model="deepseek-flash", **kwargs):
+        super().__init__(model=model, **kwargs)
+        if not os.environ.get("DEEPSEEK_API_KEY", "").strip():
+            raise ValueError("set DEEPSEEK_API_KEY for the deepseek profile")
+
+    def headers(self):
+        return {
+            **super().headers(),
+            "Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"].strip(),
+        }
+
+    def options(self):
+        return {"thinking": {"type": "enabled" if self.thinking else "disabled"}}

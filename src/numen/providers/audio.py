@@ -1,7 +1,10 @@
 """Replaceable mono PCM16 audio boundaries. No hardware imports in the mock profile."""
 
 import asyncio
+import hashlib
 import re
+import sys
+import warnings
 from collections import deque
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass
@@ -186,21 +189,99 @@ def _mirror_voice(pcm: bytes, rate: int, fear: bool) -> bytes:
     # The frightened mirror speaks faster and has less reverberation.
     step = 0.96 if fear else 0.86
     voice = np.interp(np.arange(0, len(source), step), np.arange(len(source)), source)
-    mix = np.pad(voice, (0, int(rate * 0.32)))
-    for delay, gain in (
-        (0.041, 0.14),
-        (0.079, 0.10),
-        (0.139, 0.08),
-        (0.212, 0.05),
-        (0.32, 0.035),
-    ):
+    # Keep consonants clear in the direct voice. Soften only the reflections
+    # and keep them close enough that they don't repeat a syllable in a pause.
+    reflected = np.convolve(voice, [0.125, 0.25, 0.25, 0.25, 0.125])
+    taps = ((0.019, 0.10), (0.031, 0.066), (0.047, 0.045), (0.061, 0.03), (0.078, 0.02))
+    mix = np.zeros(len(reflected) + int(rate * taps[-1][0]))
+    mix[: len(voice)] = voice
+    for delay, gain in taps:
         offset = int(rate * delay)
-        mix[offset : offset + len(voice)] += voice * gain * (0.5 if fear else 1)
+        mix[offset : offset + len(reflected)] += reflected * gain * (0.5 if fear else 1)
     mix *= min(1, 32000 / max(1, np.abs(mix).max()))
     return mix.astype("<i2").tobytes()
 
 
-class Piper:
+class _LocalTTS:
+    """Render a complete segment off the event loop before handing it to playback."""
+
+    def __init__(self, sample_rate: int):
+        self.sample_rate = sample_rate
+        self.cpu = _CPU()
+
+    def _samples(self, text: str, *, mirror: bool):
+        raise NotImplementedError
+
+    def _generate(self, text, *, mirror=False):
+        import numpy as np
+
+        samples = np.clip(self._samples(text, mirror=mirror), -1, 1)
+        if not samples.size:
+            raise RuntimeError("empty audio")
+        if mirror:
+            # Taper each phrase before inserting silence or adding reflections.
+            for edge, seconds in ((samples, 0.006), (samples[::-1], 0.012)):
+                n = min(round(self.sample_rate * seconds), len(samples) // 2)
+                edge[:n] *= np.sin(np.linspace(0, np.pi / 2, n)) ** 2
+        return (samples * 32767).astype("<i2").tobytes()
+
+    def _render(self, segment: VoicedSegment):
+        if segment.voice_id != "mirror_deep":
+            return self._generate(segment.text)
+        fear = segment.emotion == "fear"
+        # Keep pauses inside one segment so riddles advance only after the last word.
+        pause = bytes(2 * round(self.sample_rate * (0.28 if fear else 0.55)))
+        phrases = re.split(r"(?<=[…!]) +", segment.text, maxsplit=5)
+        raw = pause.join(
+            self._generate(part.replace("…", "."), mirror=True) for part in phrases
+        )
+        return _mirror_voice(raw, self.sample_rate, fear)
+
+    async def synthesize(self, segment: VoicedSegment) -> AsyncIterator[AudioChunk]:
+        pcm = await self.cpu.run(self._render, segment)
+        yield AudioChunk(
+            turn_id=segment.turn_id,
+            segment_id=segment.segment_id,
+            at_s=monotonic(),
+            sample_rate=self.sample_rate,
+            pcm=pcm,
+        )
+
+
+class SileroAidar(_LocalTTS):
+    """Offline Russian voice from the pinned Silero v5.6 package."""
+
+    def __init__(self, path: Path):
+        # Torch packages contain executable code. Verify before importing.
+        with path.open("rb") as model:
+            digest = hashlib.file_digest(model, "sha256").hexdigest()
+            if digest != "04cc9b1d08ce38bcaa9d02c488d80d3e6806d17f7eaa7c95982f36a3cbf50b2e":
+                raise ValueError("Silero checksum mismatch")
+            import torch
+
+            torch.set_num_threads(2)
+            model.seek(0)
+            with warnings.catch_warnings():
+                # The pinned package uses a non-raw regex escape on Python 3.12.
+                warnings.filterwarnings(
+                    "ignore", r"invalid escape sequence '\\\^'", SyntaxWarning
+                )
+                importer = torch.package.PackageImporter(model)
+                self.model = importer.load_pickle("tts_models", "model")
+        self.model.to("cpu")
+        super().__init__(24000)
+
+    def _samples(self, text: str, *, mirror: bool):
+        import torch
+
+        with torch.inference_mode():
+            audio = self.model.apply_tts(
+                text=text, speaker="aidar", sample_rate=self.sample_rate
+            )
+            return audio.numpy()
+
+
+class Piper(_LocalTTS):
     """One CPU voice selected by the operator, never from an untrusted pack path."""
 
     def __init__(self, folder: Path, speed: float = 1.0):
@@ -221,38 +302,24 @@ class Piper:
                 model=s.OfflineTtsModelConfig(vits=vits, provider="cpu", num_threads=2)
             )
         )
-        self.sample_rate = self.model.sample_rate
+        super().__init__(self.model.sample_rate)
         self.speed = speed
-        self.cpu = _CPU()
 
-    def _generate(self, text):
-        import numpy as np
+    def _samples(self, text: str, *, mirror: bool):
+        if mirror:
+            import sherpa_onnx as s
 
-        audio = self.model.generate(text, speed=self.speed)
-        if audio.sample_rate != self.sample_rate or not len(audio.samples):
-            raise RuntimeError("empty audio")
-        return (np.clip(audio.samples, -1, 1) * 32767).astype("<i2").tobytes()
-
-    def _render(self, segment: VoicedSegment):
-        if segment.voice_id != "mirror_deep":
-            return self._generate(segment.text)
-        fear = segment.emotion == "fear"
-        # Piper sometimes runs through an ellipsis. Keep the complete dramatic
-        # line in one segment so the riddle advances only after its last word.
-        pause = bytes(2 * round(self.sample_rate * (0.28 if fear else 0.55)))
-        phrases = re.split(r"(?<=[…!]) +", segment.text, maxsplit=5)
-        raw = pause.join(self._generate(part.replace("…", ".")) for part in phrases)
-        return _mirror_voice(raw, self.sample_rate, fear)
-
-    async def synthesize(self, segment: VoicedSegment) -> AsyncIterator[AudioChunk]:
-        pcm = await self.cpu.run(self._render, segment)
-        yield AudioChunk(
-            turn_id=segment.turn_id,
-            segment_id=segment.segment_id,
-            at_s=monotonic(),
-            sample_rate=self.sample_rate,
-            pcm=pcm,
-        )
+            # Sherpa's default pause compression can splice nonzero samples
+            # inside a line. The per-call config controls this in 1.12.40.
+            config = s.GenerationConfig()
+            config.speed = self.speed
+            config.silence_scale = 1.0
+            audio = self.model.generate(text, config)
+        else:
+            audio = self.model.generate(text, speed=self.speed)
+        if audio.sample_rate != self.sample_rate:
+            raise RuntimeError("unexpected sample rate")
+        return audio.samples
 
 
 class WebRTCVAD:
@@ -407,7 +474,9 @@ class Speaker:
             samplerate=self.sample_rate,
             channels=1,
             dtype="int16",
-            latency="low",
+            # At 22.05 kHz Core Audio can request only 15 frames (0.68 ms)
+            # on "low". Leave headroom for Python callbacks during inference.
+            latency=0.060 if sys.platform == "darwin" else "low",
             callback=self._fill,
         )
         try:

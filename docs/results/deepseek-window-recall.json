@@ -1,0 +1,59 @@
+{
+  "model": "deepseek-flash",
+  "results": [
+    {
+      "run": 1,
+      "rolling": false,
+      "updates": 0,
+      "marker_in_note_before_question": false,
+      "marker_in_final_note": false,
+      "exact_recall": false,
+      "guest_leak": false
+    },
+    {
+      "run": 1,
+      "rolling": true,
+      "updates": 3,
+      "marker_in_note_before_question": true,
+      "marker_in_final_note": true,
+      "exact_recall": true,
+      "guest_leak": false
+    },
+    {
+      "run": 2,
+      "rolling": false,
+      "updates": 0,
+      "marker_in_note_before_question": false,
+      "marker_in_final_note": false,
+      "exact_recall": false,
+      "guest_leak": false
+    },
+    {
+      "run": 2,
+      "rolling": true,
+      "updates": 3,
+      "marker_in_note_before_question": true,
+      "marker_in_final_note": true,
+      "exact_recall": true,
+      "guest_leak": false
+    },
+    {
+      "run": 3,
+      "rolling": false,
+      "updates": 0,
+      "marker_in_note_before_question": false,
+      "marker_in_final_note": false,
+      "exact_recall": false,
+      "guest_leak": false
+    },
+    {
+      "run": 3,
+      "rolling": true,
+      "updates": 3,
+      "marker_in_note_before_question": true,
+      "marker_in_final_note": true,
+      "exact_recall": true,
+      "guest_leak": false
+    }
+  ]
+}

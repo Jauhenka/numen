@@ -2,9 +2,49 @@
 
 Numen runs fictional characters for live-action role-playing games. The text and voice runtime lets you type or speak to an oracle or a lighthouse radio operator. A real LangGraph turn chooses whether to answer. The mock provider cycles through the pack's Russian lines regardless of the question.
 
+## Play the magic mirror
+
+Run the [five-riddle sample](characters/mirror/README.md) with Python 3.12 and uv. The first run installs the locked dependencies. No weights, API key, microphone or camera are needed.
+
+```sh
+uv run --locked python characters/mirror/sample.py --play
+```
+
+Type `Меня зовут Маша`, then `/cat` to startle the mirror. Ask `Повтори загадку` to resume. Omit `--play` for a scripted walkthrough with spoilers. Run `python scripts/package_mirror.py` to build a portable source archive in `dist/numen-mirror.zip`.
+
+## Set up with a coding agent
+
+Open the repository root in your agent and ask it to run the sample or build a character. The [Numen skill](.claude/skills/numen/SKILL.md) is shared through a repository symlink. Keep symlinks enabled when cloning.
+
+| Agent | Example request |
+| --- | --- |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `$numen Set up the mirror and verify the offline sample.` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `/numen Create a copy of the mirror with three new riddles and test it.` |
+| [OpenCode](https://opencode.ai/docs/skills/) | `Load the numen skill and prepare a local text rehearsal.` |
+
+[Local Qwen versus DeepSeek Flash](docs/lab.md#local-qwen-versus-deepseek-flash) covers 20 timed audio turns and 110 evaluation cases per model.
+
+## Runtime inspector and experiments
+
+![Runtime inspector showing a scripted Oracle session](docs/inspector.png)
+
+[Dashboard, provider setup, semantic memory and measured results](docs/lab.md)
+
+```sh
+numen run --character characters/oracle --open-inspector
+numen benchmark --runs 20 --warmup 1
+numen eval
+```
+
+These examples use scripted replies. Choose `--profile local` for loopback inference. The optional `--profile deepseek` sends prompts and retrieved context to the cloud and uses `DEEPSEEK_API_KEY`. Local sessions never switch to the cloud automatically.
+
 ## Зеркало на стене
 
-[Посмотреть и послушать зеркало](docs/mirror-demo.mp4) · [Сценарий и загадки](characters/mirror/pack.yaml)
+[Посмотреть демо с прежним голосом](docs/mirror-demo.mp4) · [Сценарий и загадки](characters/mirror/pack.yaml)
+
+Для запуска с отдельной панелью мониторинга выполните `scripts/Numen-Mirror.command --inspect`. Окно оператора показывает состояние персонажа, время ответа и историю событий без текста диалогов.
+
+Основной голос зеркала — Айдар из [Silero v5.6](https://github.com/snakers4/silero-models#text-to-speech). Синтез работает локально. При запуске в терминале появится «Голос зеркала · Айдар (Silero v5.6)». Если модель отсутствует или не прошла проверку, игра предупредит об этом и попробует использовать Piper Dmitri.
 
 На подготовленном Mac откройте [Numen-Mirror.command](scripts/Numen-Mirror.command) для запуска игры. После загрузки локальной Qwen откроется окно с маской. Разрешите доступ к микрофону и камере для игры. При запуске зеркало само попросит назвать имя, даже если камера ещё не нашла лицо. Нажмите **F** для полного экрана, **C** для субтитров. В терминале команда `/camera-off` отключает камеру, **Ctrl-C** завершает игру.
 
@@ -20,7 +60,7 @@ Numen runs fictional characters for live-action role-playing games. The text and
 scripts/Numen-Mirror.command --rehearse
 ```
 
-Скрипту нужны [локальная Qwen и llama.cpp](#stream-a-local-model). Для игры также нужны зависимости `audio`, `vision` и `presentation`, [Whisper и Piper Dmitri](#provision-audio-on-a-fresh-checkout), [YuNet и для узнавания гостей SFace](docs/vision.md). На Mac зеркало ищет кота через [Apple Vision](docs/vision.md#object-reactions) и при необходимости повторно проверяет центр кадра. NanoDet служит запасным детектором. Если порт 18035 занят предыдущей игрой, сначала завершите её.
+Скрипту нужны [локальная Qwen и llama.cpp](#stream-a-local-model). Для игры также нужны зависимости `audio`, `vision` и `presentation`, [Whisper, Silero и запасной Piper Dmitri](#provision-audio-on-a-fresh-checkout), [YuNet и для узнавания гостей SFace](docs/vision.md). На Mac зеркало ищет кота через [Apple Vision](docs/vision.md#object-reactions) и при необходимости повторно проверяет центр кадра. NanoDet служит запасным детектором. Если порт 18035 занят предыдущей игрой, сначала завершите её.
 
 ## Try it
 
@@ -161,7 +201,22 @@ mkdir -p .tools/voices
 )
 ```
 
-After provisioning, `uv sync --offline --locked --extra test --extra audio` works with a populated cache. Set `--audio-models DIR` to use another local root. The oracle uses Dmitri, the radio operator uses Denis and English uses LJSpeech. Override with `--piper-voice DIR` pointing to a trusted `vits-piper-NAME` folder containing `NAME.onnx`, `tokens.txt` and `espeak-ng-data`. Only the operator selects a filesystem path. Tune `--speed` (0.5–2), `--vad` (0–3), `--onset-ms` (40–500, default 100), `--endpoint-ms` (100–2000, default 440) and `--echo-threshold` (0–1, excluding zero, default 0.65).
+For the Russian mirror, install the [Silero v5.6 Russian model](https://github.com/snakers4/silero-models#text-to-speech) separately. Its [license](https://github.com/snakers4/silero-models/blob/master/LICENSE) limits use to noncommercial purposes. On Apple Silicon the audio extra includes the tested PyTorch build. The game verifies the model before loading its executable package. Gameplay never downloads weights.
+
+```sh
+uv sync --locked --extra test --extra audio --extra vision
+(
+  set -e
+  cd .tools/voices
+  if test ! -f v5_6_ru.pt; then
+    curl -fL https://models.silero.ai/models/tts/ru/v5_6_ru.pt -o v5_6_ru.pt
+  fi
+  grep '  v5_6_ru.pt$' ../../docs/voice-checksums.txt | shasum -a 256 -c -
+)
+NUMEN_TEST_AIDAR=1 .venv/bin/pytest -q tests/hardware/test_audio_devices.py -k aidar
+```
+
+After provisioning, `uv sync --offline --locked --extra test --extra audio` works with a populated cache. Set `--audio-models DIR` to use another local root. The oracle uses Dmitri, the radio operator uses Denis and English uses LJSpeech. Override with `--piper-voice DIR` pointing to a trusted `vits-piper-NAME` folder containing `NAME.onnx`, `tokens.txt` and `espeak-ng-data`. Only the operator selects a filesystem path. Tune `--speed` (Piper only, 0.5–2), `--vad` (0–3), `--onset-ms` (40–500, default 100), `--endpoint-ms` (100–2000, default 440) and `--echo-threshold` (0–1, excluding zero, default 0.65).
 
 ### Verify voice
 
@@ -217,6 +272,10 @@ For an embedded runtime, schedule `runtime.run_timer(stop_event)` on the same as
 
 Use `await runtime.flush_reflection()` when a replay or test needs a deterministic boundary. Reflection is a bounded, low-priority rule for game-confirmed outcomes. It can skip work when a newer turn takes priority. No extra inference is involved.
 
+
+## Keep a longer conversation in memory
+
+For a verified solo text session, add `--rolling-summary --player guest1` to a local or DeepSeek run. Older exchanges become a private, session-only note using the selected model. See [limits, cost and paired tests](docs/lab.md#rolling-dialogue-summary).
 
 ## Remember a promise across restarts
 

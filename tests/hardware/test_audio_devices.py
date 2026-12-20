@@ -38,6 +38,29 @@ async def synthetic(chunk):
         )
 
 
+@pytest.mark.skipif(os.getenv("NUMEN_TEST_AIDAR") != "1", reason="needs local Silero v5.6")
+async def test_mirror_aidar():
+    import numpy as np
+
+    from numen.config import load_character
+    from numen.providers.audio import SileroAidar
+
+    pack = load_character(Path("characters/mirror"))
+    tts = SileroAidar(ROOT / "v5_6_ru.pt")
+    for text, emotion in [
+        (pack.persona.opening, "curiosity"),
+        (pack.behavior.object_reactions[0].text, "fear"),
+    ]:
+        segment = phrase(text).model_copy(
+            update={"voice_id": "mirror_deep", "emotion": emotion}
+        )
+        (clip,) = [chunk async for chunk in tts.synthesize(segment)]
+        pcm = np.frombuffer(clip.pcm, "<i2")
+        assert clip.sample_rate == 24000 and len(pcm) > 3 * clip.sample_rate
+        assert pcm[0] == pcm[-1] == 0
+        assert 1000 < np.abs(pcm).max() <= 32000
+
+
 @pytest.mark.skipif(os.getenv("NUMEN_TEST_VOICE") != "1", reason="needs local speech models")
 @pytest.mark.parametrize(
     ("language", "voice", "text"),

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Numen · Runtime inspector</title>
+<link rel="stylesheet" href="/dashboard.css">
+<script defer src="/dashboard.js"></script>
+<header><b>◈ &nbsp; NUMEN</b><span>Runtime inspector</span><strong id="connection">Connecting</strong></header>
+<main>
+<div class="title"><h1 id="character">Waiting for a session</h1><span id="revision"></span></div>
+<div class="grid">
+<section><h2>Character state</h2><h3 id="expression">—</h3>
+<div id="affect"></div>
+<dl><dt>Camera</dt><dd id="camera"></dd><dt>Tracked faces</dt><dd id="tracks"></dd>
+<dt>Memory</dt><dd id="memory"></dd><dt>Records retrieved</dt><dd id="recalled"></dd></dl></section>
+<section><h2>Dialogue pipeline</h2><h3 id="status">—</h3>
+<div id="nodes"></div>
+<dl><dt>First token</dt><dd id="ttft"></dd><dt>Speech segments</dt><dd id="segments"></dd><dt>Last receipt</dt><dd id="delivery"></dd></dl></section>
+<section class="history"><h2>Turn duration <span>ms</span></h2>
+<svg viewBox="0 0 640 74" preserveAspectRatio="none" id="chart" aria-label="Recent turn duration in milliseconds"></svg>
+<table><thead><tr><th>Rev</th><th>Event</th><th>Status</th><th>Time</th></tr></thead><tbody id="events"></tbody></table>
+<p id="empty">Waiting for the first event…</p></section>
+</div>
+<footer>Local operator view &nbsp; / &nbsp; Last 32 events &nbsp; / &nbsp; No dialogue or player identifiers</footer>
+</main>
+</html>

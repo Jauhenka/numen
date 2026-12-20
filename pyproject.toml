@@ -25,9 +25,11 @@ vision = [
 test = ["numen[presentation]", "pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.12,<1"]
 audio = [
     "numpy>=2,<3",
+    "pyobjc-framework-avfoundation>=13,<14 ; sys_platform == 'darwin'",
     "sherpa-onnx==1.12.40",
     "sherpa-onnx-core==1.12.40",
     "sounddevice>=0.5.3,<0.6",
+    "torch==2.16.0 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "webrtcvad-wheels>=2.0.14,<3",
 ]
 

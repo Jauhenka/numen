@@ -124,6 +124,44 @@ async def test_mentioning_a_guest_does_not_select_them():
     assert "давно ждал" not in await say(game, "Я не Леонид")
 
 
+def test_russian_mirror_prefers_aidar_and_respects_piper_override(monkeypatch, tmp_path):
+    from argparse import Namespace
+
+    from numen import cli
+    from numen.providers import audio
+
+    args = Namespace(audio_models=tmp_path, piper_voice=None, speed=0.96)
+    monkeypatch.setattr(audio, "SileroAidar", lambda path: ("aidar", path))
+    monkeypatch.setattr(audio, "Piper", lambda path, speed: ("piper", path, speed))
+    assert cli._synthesizer(PACK, args) == ("aidar", tmp_path / "v5_6_ru.pt")
+    for character, name in (("oracle", "ru_RU-dmitri"), ("radio_operator", "ru_RU-denis")):
+        pack = load_character(Path("characters") / character)
+        assert cli._synthesizer(pack, args) == (
+            "piper",
+            tmp_path / f"vits-piper-{name}-medium",
+            0.96,
+        )
+    english = PACK.model_copy(update={"language": "en"})
+    assert cli._synthesizer(english, args)[1] == tmp_path / "vits-piper-en_US-ljspeech-medium"
+    args.piper_voice = tmp_path / "custom"
+    assert cli._synthesizer(PACK, args) == ("piper", args.piper_voice, 0.96)
+
+
+def test_missing_or_untrusted_aidar_uses_local_piper(monkeypatch, tmp_path, capsys):
+    from argparse import Namespace
+
+    from numen import cli
+    from numen.providers import audio
+
+    args = Namespace(audio_models=tmp_path, piper_voice=None, speed=0.96)
+    monkeypatch.setattr(audio, "Piper", lambda path, speed: path)
+    for corrupt in (False, True):
+        if corrupt:
+            (tmp_path / "v5_6_ru.pt").write_bytes(b"untrusted model")
+        assert cli._synthesizer(PACK, args) == tmp_path / "vits-piper-ru_RU-dmitri-medium"
+        assert "Piper" in capsys.readouterr().err
+
+
 def test_voice_pitch_and_tail_are_character_specific():
     np = pytest.importorskip("numpy")
     from numen.providers.audio import _mirror_voice
@@ -139,6 +177,57 @@ def test_voice_pitch_and_tail_are_character_specific():
     assert peak(False) == 172 and peak(True) == 192
 
 
+@pytest.mark.parametrize("fear", [False, True])
+def test_mirror_reflections_die_away_before_the_next_syllable(fear):
+    np = pytest.importorskip("numpy")
+    from numen.providers.audio import _mirror_voice
+
+    rate = 16000
+    # One short pulse followed by silence makes delayed copies easy to detect.
+    source = np.zeros(rate // 2, dtype="<i2")
+    source[80:160] = 20000
+    audio = np.frombuffer(_mirror_voice(source.tobytes(), rate, fear), "<i2")
+    assert np.any(audio[320:1600])
+    assert not np.any(audio[1600:])
+
+
+@pytest.mark.parametrize("emotion", ["curiosity", "fear"])
+def test_mirror_smooths_each_phrase_including_internal_joins(emotion):
+    from types import SimpleNamespace
+
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("sherpa_onnx")
+    from numen.providers.audio import Piper, VoicedSegment
+
+    piper = object.__new__(Piper)
+    piper.sample_rate = 22050
+    piper.speed = 0.96
+    configs = []
+
+    def generate(text, config=None, **kwargs):
+        configs.append(config)
+        # A hard cut from a constant level to silence would jump by 16383.
+        return SimpleNamespace(sample_rate=22050, samples=np.full(2205, 0.5))
+
+    piper.model = SimpleNamespace(generate=generate)
+    speech = VoicedSegment(
+        voice_id="mirror_deep",
+        turn_id="t",
+        segment_id="s",
+        at_s=0,
+        text="Стой! Кто здесь?",
+        emotion=emotion,
+    )
+    audio = np.frombuffer(piper._render(speech), "<i2")
+    assert audio[0] == audio[-1] == 0
+    assert audio.max() >= 16000
+    assert np.abs(np.diff(audio.astype(int))).max() < 500
+    assert len(configs) == 2
+    for config in configs:
+        assert config.silence_scale == 1
+        assert config.speed == pytest.approx(0.96)
+
+
 def test_only_the_mirror_pauses_at_magic_words():
     pytest.importorskip("numpy")
     from numen.providers.audio import Piper, VoicedSegment
@@ -147,7 +236,7 @@ def test_only_the_mirror_pauses_at_magic_words():
     piper = object.__new__(Piper)
     piper.sample_rate = 16000
 
-    def generate(text):
+    def generate(text, *, mirror=False):
         lines.append(text)
         return bytes(320)
 

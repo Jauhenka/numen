@@ -1,0 +1,284 @@
+{
+  "command": "benchmark",
+  "profile": "deepseek",
+  "model": "deepseek-flash",
+  "character": "keeper",
+  "platform": "Darwin arm64",
+  "python": "3.12.14",
+  "runs": 20,
+  "warmup": 1,
+  "semantic": false,
+  "audio": true,
+  "results": [
+    {
+      "run": 1,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 2,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 3,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 4,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 5,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 6,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 7,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 8,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 9,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 10,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 11,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 12,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 13,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 14,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 15,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 16,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 17,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 18,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 19,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    },
+    {
+      "run": 20,
+      "case": "response",
+      "checks": {
+        "reply": true,
+        "context": true,
+        "privacy": true
+      },
+      "passed": true
+    }
+  ],
+  "metrics": {
+    "completion_tokens": {
+      "n": 20,
+      "p50": 16.0,
+      "p95": 17
+    },
+    "completion_tokens_per_generate_s": {
+      "n": 20,
+      "p50": 24.881,
+      "p95": 28.581
+    },
+    "decide_ms": {
+      "n": 20,
+      "p50": 0.003,
+      "p95": 0.003
+    },
+    "first_audio_ms": {
+      "n": 20,
+      "p50": 945.516,
+      "p95": 1072.49
+    },
+    "first_output_ms": {
+      "n": 20,
+      "p50": 813.169,
+      "p95": 942.023
+    },
+    "generate_ms": {
+      "n": 20,
+      "p50": 643.064,
+      "p95": 775.477
+    },
+    "ingest_ms": {
+      "n": 20,
+      "p50": 0.037,
+      "p95": 0.042
+    },
+    "prompt_tokens": {
+      "n": 20,
+      "p50": 134.0,
+      "p95": 134
+    },
+    "revoke_ms": {
+      "n": 20,
+      "p50": 0.058,
+      "p95": 0.072
+    },
+    "stt_ms": {
+      "n": 20,
+      "p50": 169.884,
+      "p95": 171.664
+    },
+    "ttft_ms": {
+      "n": 20,
+      "p50": 528.606,
+      "p95": 704.643
+    },
+    "turn_ms": {
+      "n": 20,
+      "p50": 945.543,
+      "p95": 1072.519
+    },
+    "validate_ms": {
+      "n": 20,
+      "p50": 0.084,
+      "p95": 0.172
+    }
+  },
+  "peak_rss_mib": 646.67,
+  "passed": 20,
+  "total": 20
+}
