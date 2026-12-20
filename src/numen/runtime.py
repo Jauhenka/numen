@@ -195,7 +195,7 @@ class Runtime:
         self._lock = self._writer.lock
         self._results: dict[str, TurnResult] = {}
         riddles = self._behavior.public_riddles
-        self.riddles = RiddleGame(riddles) if riddles else None
+        self.riddles = RiddleGame(riddles, character.language) if riddles else None
         self.window = DialogueWindow() if rolling_summary else None
         self.output = OutputCoordinator(
             capacity,

@@ -1,16 +1,20 @@
 # Numen
 
-Numen runs fictional characters for live-action role-playing games. The text and voice runtime lets you type or speak to an oracle or a lighthouse radio operator. A real LangGraph turn chooses whether to answer. The mock provider cycles through the pack's Russian lines regardless of the question.
+Numen brings fictional characters to live-action role-playing games. Talk to a magic mirror, consult an oracle or call a lighthouse radio operator. Each character uses LangGraph to decide when to speak. You can run a scripted scene offline or connect a language model for open-ended conversations.
 
 ## Play the magic mirror
 
-Run the [five-riddle sample](characters/mirror/README.md) with Python 3.12 and uv. The first run installs the locked dependencies. No weights, API key, microphone or camera are needed.
+[English sample](characters/mirror_en/README.md) · [Russian sample](characters/mirror/README.md) · [Watch the Russian voice demo](docs/mirror-demo.mp4)
+
+Use Python 3.12 and uv from the repository root. The first run installs the locked dependencies. The text sample needs no model weights, API key, microphone or camera.
 
 ```sh
-uv run --locked python characters/mirror/sample.py --play
+uv run --locked python characters/mirror_en/sample.py --play
 ```
 
-Type `Меня зовут Маша`, then `/cat` to startle the mirror. Ask `Повтори загадку` to resume. Omit `--play` for a scripted walkthrough with spoilers. Run `python scripts/package_mirror.py` to build a portable source archive in `dist/numen-mirror.zip`.
+Type `My name is Maya`, then `/cat` to startle the mirror. Ask it to `Repeat the riddle` and try your answer. Omit `--play` for a walkthrough with spoilers. For Russian, replace `mirror_en` with `mirror`.
+
+Run `python scripts/package_mirror.py --language en` to build `dist/numen-mirror-en.zip`. Omit the language flag to build the original Russian archive.
 
 ## Set up with a coding agent
 
@@ -38,29 +42,32 @@ numen eval
 
 These examples use scripted replies. Choose `--profile local` for loopback inference. The optional `--profile deepseek` sends prompts and retrieved context to the cloud and uses `DEEPSEEK_API_KEY`. Local sessions never switch to the cloud automatically.
 
-## Зеркало на стене
+## Run the live mirror on macOS
 
-[Посмотреть демо с прежним голосом](docs/mirror-demo.mp4) · [Сценарий и загадки](characters/mirror/pack.yaml)
+The [Mac launcher](scripts/Numen-Mirror.command) runs the [Russian pack](characters/mirror/pack.yaml). The [English pack](characters/mirror_en/pack.yaml) has its own dialogue and riddles. To use it with a running local Qwen server, see [Stream a local model](#stream-a-local-model) and substitute `--character characters/mirror_en`.
 
-Для запуска с отдельной панелью мониторинга выполните `scripts/Numen-Mirror.command --inspect`. Окно оператора показывает состояние персонажа, время ответа и историю событий без текста диалогов.
+### Setup and controls
 
-Основной голос зеркала — Айдар из [Silero v5.6](https://github.com/snakers4/silero-models#text-to-speech). Синтез работает локально. При запуске в терминале появится «Голос зеркала · Айдар (Silero v5.6)». Если модель отсутствует или не прошла проверку, игра предупредит об этом и попробует использовать Piper Dmitri.
+The launcher starts [Qwen with llama.cpp](#stream-a-local-model) on port 18035. Close any earlier game using that port. For voice and video, install the `audio`, `vision` and `presentation` extras, [Whisper, Silero and Piper Dmitri](#provision-audio-on-a-fresh-checkout), plus [YuNet and SFace](docs/vision.md) for face detection and matching.
 
-На подготовленном Mac откройте [Numen-Mirror.command](scripts/Numen-Mirror.command) для запуска игры. После загрузки локальной Qwen откроется окно с маской. Разрешите доступ к микрофону и камере для игры. При запуске зеркало само попросит назвать имя, даже если камера ещё не нашла лицо. Нажмите **F** для полного экрана, **C** для субтитров. В терминале команда `/camera-off` отключает камеру, **Ctrl-C** завершает игру.
+| Command | Mode |
+| --- | --- |
+| `scripts/Numen-Mirror.command` | Voice, camera and session-only face matching |
+| `scripts/Numen-Mirror.command --no-recognition` | Voice and camera without face matching |
+| `scripts/Numen-Mirror.command --inspect` | Live game with a separate operator dashboard showing state, timing and events without transcripts |
+| `scripts/Numen-Mirror.command --rehearse` | Text with local Qwen, no camera or microphone. Type `/quit` to exit. |
 
-Зеркало автоматически узнаёт вернувшихся гостей и приветствует их по имени. Для игры без сравнения лиц запустите `scripts/Numen-Mirror.command --no-recognition`. На первом знакомстве каждый по очереди встаёт перед камерой один, ждёт приветствия и называет имя. Для персонального приветствия при возвращении тоже подойдите по одному. Зеркало вспомнит, чья загадка осталась без ответа, и не выдаст награду повторно. Сравнение лиц может ошибаться. Шаблоны лиц остаются в оперативной памяти до отключения камеры или выхода из игры.
+Once Qwen loads, the mask opens. Allow microphone and camera access. The mirror asks for a name even before it sees a face. Press **F** for fullscreen and **C** for captions. Type `/camera-off` in the terminal to disable the camera or press **Ctrl-C** to end the game.
 
-После знакомства гости могут стоять рядом. Говорите по очереди, дожидаясь конца реплики зеркала. Леониду, Лёне, Лёнику или Рудольфу достанется загадка про два стула, Евгену или Евгению — продолжение изречения «Стол не мыльница…». Остальные могут назвать своё имя, например «Меня зовут Маша». Им по очереди достаются три сказочные загадки. Чтобы играть независимо, выбирайте разные имена. Ответ относится к последней заданной загадке. Произнесите «Повтори загадку» или снова представьтесь, чтобы вернуться к своему вопросу. Если зеркало ослышалось, введите реплику в терминале и нажмите Enter. Оно произнесёт ответ вслух.
+The Russian voice uses Aidar from [Silero v5.6](https://github.com/snakers4/silero-models#text-to-speech) locally. The terminal identifies the selected voice. If the model is missing or fails validation, the launcher warns you and tries Piper Dmitri, the voice in the demo video.
 
-Зеркало сверяет знакомые формулировки со списком и просит локальную модель оценить остальные по смыслу. Модель может ошибиться. Имена выбирают публичные реплики. Камера следит за движением и замечает кота. Кота или его фото можно убрать, как только зеркало его заметило. Достаточно одного уверенного обнаружения или двух менее уверенных подряд. Если гость или зеркало уже говорит, предупреждение прозвучит после окончания реплики. Исчезновение кота из кадра не обрывает фразу. После реплики действует пауза в 15 секунд перед новой реакцией на кота. Скрипт не записывает на диск лица, диалоги или прогресс. Для новой игры перезапустите скрипт.
+### Guests, riddles and cats
 
-Для текстовой репетиции с той же моделью, без камеры и микрофона, выполните из корня проекта следующую команду. Для выхода введите `/quit`.
+For a personal greeting, approach the camera alone, wait for the mirror and introduce yourself. Return alone so the mirror can recognize you, resume an unfinished riddle or acknowledge an earlier win. Matching can be wrong. Face templates stay in RAM until the camera closes or the game exits. The launcher saves no faces, dialogue or progress to disk. Restart for a fresh game.
 
-```sh
-scripts/Numen-Mirror.command --rehearse
-```
+After introductions, guests can stand together. Use distinct names and take turns speaking after the mirror finishes. Leonid, Lyonya, Lyonik and Rudolf get the two chairs. Evgen and Evgeny complete a saying. Other guests cycle through three fairy-tale riddles. Names select public lines. The mirror applies an answer to the last question it asked. Reintroduce yourself or ask it to repeat the riddle in Russian to resume. If it mishears you, type your line in the terminal and press Return.
 
-Скрипту нужны [локальная Qwen и llama.cpp](#stream-a-local-model). Для игры также нужны зависимости `audio`, `vision` и `presentation`, [Whisper, Silero и запасной Piper Dmitri](#provision-audio-on-a-fresh-checkout), [YuNet и для узнавания гостей SFace](docs/vision.md). На Mac зеркало ищет кота через [Apple Vision](docs/vision.md#object-reactions) и при необходимости повторно проверяет центр кадра. NanoDet служит запасным детектором. Если порт 18035 занят предыдущей игрой, сначала завершите её.
+The mirror checks listed answers first and asks Qwen to judge other guesses by meaning. The model can make mistakes. The camera follows movement and looks for cats using [Apple Vision](docs/vision.md#object-reactions), with a center crop retry and NanoDet fallback. One confident sighting or two weaker ones trigger a warning. A photo works too. The mirror waits for ongoing speech to finish, completes its warning even if the cat disappears, then waits 15 seconds before reacting again.
 
 ## Try it
 
@@ -79,15 +86,10 @@ Enter a line and press Return. Use `/quit`, EOF or Ctrl-C to exit. To change cha
 numen run --character characters/radio_operator --profile mock --input text
 ```
 
-For a repeatable example, pipe two lines into the first command below.
+For a repeatable example, send two lines to the Oracle. The mock provider responds with the same two scripted Russian lines regardless of the input.
 
 ```sh
-printf 'Кто здесь?\nСлушаю.\n' | numen run --character characters/oracle
-```
-
-```text
-Оракул> Кто потревожил мой покой?
-Оракул> Ты просишь ответа. А чем скрепишь своё слово?
+printf 'Who is there?\nI am listening.\n' | numen run --character characters/oracle
 ```
 
 ## Show the Oracle
@@ -168,7 +170,7 @@ numen run --character characters/oracle --profile local --model qwen4 \
   --base-url http://127.0.0.1:18035/v1 --input voice --voice-mode ptt --timings
 ```
 
-Press Return to start speaking and again to release. Try “Кто ты?” Press Return while the character is speaking to interrupt. Ctrl-C closes the session. Use `--language en` for English or `--character characters/radio_operator` for the Russian radio voice. The default `mock` profile plays a scripted reply in the pack's original language. A local profile is needed for unscripted dialogue.
+Press Return to start speaking and again to release. In English mode, try “Who are you?” Press Return while the character is speaking to interrupt. Ctrl-C closes the session. Use `--language en` for English or `--character characters/radio_operator` for the Russian radio voice. The default `mock` profile plays a scripted reply in the pack's original language. A local profile is needed for unscripted dialogue.
 
 | `--voice-mode` | Behavior |
 | --- | --- |
@@ -313,14 +315,15 @@ For a durable runtime, use `async with Runtime.open(character, provider, session
 
 ## Make a character
 
-Copy [the oracle directory](characters/oracle/pack.yaml), give the copy a new `id`, and edit its `pack.yaml`. Keep the existing version, language, persona, behavior, knowledge and presentation sections. For example, change the following fields in the copy.
+Copy [the oracle directory](characters/oracle/pack.yaml), give the copy a new `id`, and edit its `pack.yaml`. Keep the existing structure and adapt the persona, opening and lore to the new language. For example, change the following fields in the copy.
 
 ```yaml
 id: ferryman
-display_name: Паромщик
+display_name: Ferryman
+language: en
 mock_replies:
-  - У меня одно весло. Какой берег тебе нужен?
-  - Платой будет история. Начинай.
+  - I have one oar. Which shore are you bound for?
+  - The fare is a story. Begin.
 ```
 
 Set `persona.opening` to the first line the character should say. The remaining scripted lines follow in order. Validate the new directory before running it. Only `speak` and `wait` are available. A wait-only pack stays silent. Asset and source paths must name existing files inside the pack, including after resolving symlinks. The runtime reads dialogue-eligible lore and only validates presentation asset paths.
@@ -374,4 +377,4 @@ pytest -q && ruff check .
 
 See [project state](PROJECT_STATE.md) for evidence and limits, the [specification](docs/specs/numen-runtime-spec.en.md) for the design and the [plan](2026-12-18-numen-implementation-plan.en.md) for later increments.
 
-The three packs contain project-authored text and the oracle opening supplied in the specification. The Oracle GLB is original procedural art. The browser bundle includes [Three.js under MIT](web/THREE-LICENSE.txt). The demo includes a synthetic Piper Dmitri line. No voice or language model weights are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, BSD-3-Clause for HTTPX, and Apache-2.0 for pytest-asyncio. Numen is released under the [MIT License](LICENSE). The full third-party distribution inventory is pending.
+The character packs contain project-authored text and the oracle opening supplied in the specification. The Oracle GLB is original procedural art. The browser bundle includes [Three.js under MIT](web/THREE-LICENSE.txt). The demo includes a synthetic Piper Dmitri line. No voice or language model weights are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, BSD-3-Clause for HTTPX, and Apache-2.0 for pytest-asyncio. Numen is released under the [MIT License](LICENSE). The full third-party distribution inventory is pending.
