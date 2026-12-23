@@ -59,7 +59,7 @@ The launcher starts [Qwen with llama.cpp](#stream-a-local-model) on port 18035. 
 
 Once Qwen loads, the mask opens. Allow microphone and camera access. The mirror asks for a name even before it sees a face. Press **F** for fullscreen and **C** for captions. Type `/camera-off` in the terminal to disable the camera or press **Ctrl-C** to end the game.
 
-The Russian voice uses Aidar from [Silero v5.6](https://github.com/snakers4/silero-models#text-to-speech) locally. The terminal identifies the selected voice. If the model is missing or fails validation, the launcher warns you and tries Piper Dmitri, the voice in the demo video.
+The Russian voice uses Aidar from [Silero v5.6](https://github.com/snakers4/silero-models#text-to-speech) locally. The terminal identifies the selected voice. If the model is missing or fails validation, the launcher warns you and tries Piper Dmitri. The [mirror demo](docs/mirror-demo.mp4) uses Aidar with the same voice effects as the live game.
 
 ### Guests, riddles and cats
 
@@ -377,4 +377,4 @@ pytest -q && ruff check .
 
 See [project state](PROJECT_STATE.md) for evidence and limits, the [specification](docs/specs/numen-runtime-spec.en.md) for the design and the [plan](2026-12-18-numen-implementation-plan.en.md) for later increments.
 
-The character packs contain project-authored text and the oracle opening supplied in the specification. The Oracle GLB is original procedural art. The browser bundle includes [Three.js under MIT](web/THREE-LICENSE.txt). The demo includes a synthetic Piper Dmitri line. No voice or language model weights are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, BSD-3-Clause for HTTPX, and Apache-2.0 for pytest-asyncio. Numen is released under the [MIT License](LICENSE). The full third-party distribution inventory is pending.
+The character packs contain project-authored text and the oracle opening supplied in the specification. The Oracle GLB is original procedural art. The browser bundle includes [Three.js under MIT](web/THREE-LICENSE.txt). The mirror demo uses the synthetic Aidar voice from Silero v5.6. The Oracle demo uses Piper Dmitri. No voice or language model weights are bundled. Installed package metadata lists MIT for LangGraph, langgraph-checkpoint-sqlite, LangSmith, Pydantic, PyYAML, pytest and Ruff, BSD-3-Clause for HTTPX, and Apache-2.0 for pytest-asyncio. Numen is released under the [MIT License](LICENSE). The full third-party distribution inventory is pending.
