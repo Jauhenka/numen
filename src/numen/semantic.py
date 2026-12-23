@@ -38,6 +38,15 @@ class SemanticSearch:
             raise ValueError("missing embeddings")
         return model, [_unit(row["embedding"]) for row in rows]
 
+    async def encode(self, texts):
+        try:
+            async with httpx.AsyncClient(
+                transport=self.transport, trust_env=False, follow_redirects=False, timeout=5
+            ) as client:
+                return await self._encode(client, texts)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, OverflowError):
+            raise RuntimeError("local embedding request failed") from None
+
     async def rank(self, db, query, candidates, limit):
         if not candidates or limit <= 0:
             return []

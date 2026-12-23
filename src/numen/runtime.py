@@ -30,6 +30,7 @@ from .contracts import (
 from .graph import GraphDeps, build_graph
 from .identity import ArrivalMatcher, SessionFaces
 from .introductions import Introductions
+from .larpstack import GameIndex
 from .memory import MemoryRecord, MemoryRepository, MemoryScope
 from .objects import Detection, ObjectFocus
 from .output import OutputCoordinator, ReplyStream
@@ -125,6 +126,7 @@ class Runtime:
         session_id: str,
         db_path: Path | None = None,
         clock: Callable[[], float] = monotonic,
+        game: GameIndex | None = None,
         rolling_summary: bool = False,
         auto_reflect: bool = True,
     ) -> AsyncIterator[Self]:
@@ -134,6 +136,7 @@ class Runtime:
                 llm,
                 session_id=session_id,
                 clock=clock,
+                game=game,
                 rolling_summary=rolling_summary,
             )
             return
@@ -147,6 +150,7 @@ class Runtime:
                     checkpointer=saver,
                     clock=clock,
                     auto_reflect=auto_reflect,
+                    game=game,
                     rolling_summary=rolling_summary,
                 )
                 try:
@@ -166,6 +170,7 @@ class Runtime:
         memory: MemoryRepository | None = None,
         checkpointer: AsyncSqliteSaver | None = None,
         clock: Callable[[], float] = monotonic,
+        game: GameIndex | None = None,
         rolling_summary: bool = False,
         auto_reflect: bool = True,
     ):
@@ -180,7 +185,9 @@ class Runtime:
         self.last_node_ms: dict[str, float] = {}
         self.inspector = Inspector()
         self.graph = build_graph(
-            GraphDeps(character, llm, self.last_node_ms, memory, checkpointer, self.inspector)
+            GraphDeps(
+                character, llm, self.last_node_ms, memory, checkpointer, self.inspector, game
+            )
         )
         self.avatar = character.presentation.avatar
         self._voice_id = character.presentation.voice_id

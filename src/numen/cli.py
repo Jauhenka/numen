@@ -68,21 +68,33 @@ async def _run(character: CharacterDefinition, args: argparse.Namespace) -> int 
             unknown_present=False,
             speaker_id=args.player,
         )
+    game = None
+    if args.embeddings:
+        from .semantic import SemanticSearch
+
+        encoder = SemanticSearch(args.embeddings)
+        if args.larpstack:
+            from .larpstack import GameIndex, load_chunks
+
+            game = GameIndex(load_chunks(*args.larpstack, character.id), encoder)
+            ready = await game.prepare(
+                character.id, audience if args.input == "text" else Audience()
+            )
+            print(f"LarpStack · {len(ready)} accessible chunks", file=sys.stderr)
     async with (
         Runtime.open(
             character,
             provider,
             session_id=args.session,
             db_path=args.db,
+            game=game,
             rolling_summary=args.rolling_summary,
         ) as runtime,
         AsyncExitStack() as screens,
         vision_cli.camera_session(runtime, args),
     ):
-        if args.embeddings:
-            from .semantic import SemanticSearch
-
-            runtime.memory.semantic = SemanticSearch(args.embeddings)
+        if args.embeddings and runtime.memory:
+            runtime.memory.semantic = encoder
         if args.inspect is not None:
             try:
                 from .server import inspect_runtime
@@ -372,6 +384,10 @@ def main() -> int:
     check.add_argument("character", type=Path)
     run = commands.add_parser("run", help="start a text or voice session")
     run.add_argument("--character", type=Path, required=True)
+    draft = commands.add_parser("larpstack-plan", help="print a closed game access template")
+    draft.add_argument("game", type=Path)
+    draft.add_argument("--character", type=Path, required=True)
+    run.add_argument("--larpstack", nargs=2, type=Path, metavar=("GAME", "ACCESS"))
     bench = commands.add_parser("benchmark", help="measure synthetic dialogue latency")
     evaluate = commands.add_parser("eval", help="score synthetic character and privacy cases")
     for sub in (run, bench, evaluate):
@@ -448,7 +464,11 @@ def main() -> int:
     vision_cli.add_commands(commands, run)
     args = parser.parse_args()
     try:
-        if args.command == "identity":
+        if args.command == "larpstack-plan":
+            from .larpstack import plan
+
+            print(plan(args.game, load_character(args.character).id).model_dump_json(indent=2))
+        elif args.command == "identity":
             asyncio.run(vision_cli.identity_command(args))
         elif args.command == "session":
             _session(args)
@@ -491,8 +511,10 @@ def main() -> int:
                     parser.error("camera mode cannot assert --player")
                 if args.check_in and (args.input != "text" or not args.player or not args.db):
                     parser.error("--check-in requires verified text with --player and --db")
-            if args.command == "run" and args.embeddings and not args.db:
-                parser.error("--embeddings requires --db")
+                if args.larpstack and not args.embeddings:
+                    parser.error("--larpstack requires --embeddings")
+                if args.embeddings and not (args.db or args.larpstack):
+                    parser.error("--embeddings requires --db or --larpstack")
             if args.command == "eval" or (args.command == "benchmark" and not args.character):
                 from .lab import fixture
 

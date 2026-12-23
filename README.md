@@ -306,6 +306,8 @@ numen session reset --db "$DB" --session game
 
 ## Lore and memory access
 
+[Connect a LarpStack game](docs/larpstack.md) with local E5 search and per-character permissions for individual Markdown sections.
+
 Declare UTF-8 Markdown or text files in `knowledge.sources`. The [oracle pack](characters/oracle/pack.yaml) shows `public`, `faction:order` and `gm_only`. The loader validates paths and skips loading GM text. Each file gets one access label. Never put restricted information in public persona fields or scripted replies.
 
 The [policy](src/numen/policy.py) allows faction lore only when every listener is known and belongs to that faction. A private record additionally requires the matching owner as the only listener and current speaker. Retrieval filters by scope, visibility, confidence and expiry before ranking. Player text has no authority to change these rules.

@@ -13,6 +13,7 @@ from langgraph.runtime import Runtime as GraphRuntime
 from .config import CharacterDefinition
 from .contracts import SpeechSegment, TextInput
 from .knowledge import KnowledgeIndex
+from .larpstack import GameIndex
 from .memory import MemoryRepository, MemoryScope
 from .policy import Policy
 from .providers.llm import LLMProvider, LLMRequest, Message
@@ -28,6 +29,7 @@ class GraphDeps:
     memory: MemoryRepository | None = None
     checkpointer: BaseCheckpointSaver | None = None
     inspector: Inspector = field(default_factory=Inspector)
+    game: GameIndex | None = None
 
 
 def _system_context(character: CharacterDefinition) -> str:
@@ -52,6 +54,7 @@ async def _messages(
     language: str,
     inspector: Inspector,
     prompt_bytes: int,
+    game: GameIndex | None = None,
 ) -> tuple[Message, ...]:
     event, audience = context.event, context.audience
     current = context.character
@@ -134,7 +137,10 @@ async def _messages(
                     },
                 )
             )
-    for chunk in index.search(event.character_id, query, audience, 4):
+    lore = index.search(event.character_id, query, audience, 4)
+    if game:
+        lore = await game.search(event.character_id, query, audience, 4) + lore
+    for chunk in lore:
         context.restricted_reply |= chunk.visibility != "public"
         context.buffered |= chunk.visibility != "public"
         items.append({"kind": "fiction", "text": chunk.text, "source": chunk.source_id})
@@ -311,6 +317,7 @@ def build_graph(deps: GraphDeps) -> CompiledStateGraph:
                 definition.language,
                 deps.inspector,
                 min(8192, getattr(deps.llm, "prompt_bytes", 8192)),
+                deps.game,
             ),
             allowed_actions=behavior.affordances,
             max_output_tokens=behavior.max_response_tokens,

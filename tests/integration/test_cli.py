@@ -368,3 +368,29 @@ async def test_camera_off_works_in_voice_modes(mode, monkeypatch):
         ),
     )
     assert stopped.is_set()
+
+
+def test_larpstack_closed_plan_runs_without_memory_or_embedding_calls(tmp_path):
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "brief.md").write_text("<!-- id:opening -->\nHIDDEN")
+    pack = "characters/oracle"
+    draft = cli("larpstack-plan", game, "--character", pack)
+    assert draft.returncode == 0, draft.stderr
+    assert '"opening": "gm_only"' in draft.stdout and "HIDDEN" not in draft.stdout
+    access = tmp_path / "access.json"
+    access.write_text(draft.stdout)
+    run = cli(
+        "run",
+        "--character",
+        pack,
+        "--larpstack",
+        game,
+        access,
+        "--embeddings",
+        "http://127.0.0.1:1/v1",
+        stdin="Hello\n/quit\n",
+    )
+    assert run.returncode == 0, run.stderr
+    assert "0 accessible chunks" in run.stderr
+    assert "Кто потревожил" in run.stdout
